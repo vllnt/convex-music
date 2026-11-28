@@ -50,10 +50,11 @@ All notable changes to this project are documented here. The format is based on
   in `docs/API.md`; use `importArtist` / `importTrack` / `importPlaylist` / `importAlbum` and
   `fetchArtist` / `fetchTrack` instead. A breaking change in a `0.x` package ships as a minor, so this
   release is `0.2.0`.
-- **Breaking:** `ImportPlaylistInput` and `ImportAlbumInput` no longer have a `withAlbum` field, so
-  code that sets it (even to `undefined`) no longer compiles. Remove `withAlbum` from your
-  `importPlaylist` / `importAlbum` calls. The component's validators never accepted it, so such a
-  call already failed at runtime with an extra-field error. `withAlbum` stays on `ImportTrackInput`.
+- **Breaking:** `ImportPlaylistInput` and `ImportAlbumInput` no longer have a `withAlbum` field. A
+  call that set it to `true` or `false` already failed at runtime with an extra-field error; a call
+  that set it to `undefined` worked, because Convex drops `undefined` fields, and now fails to
+  compile. Remove `withAlbum` from your `importPlaylist` / `importAlbum` calls. `withAlbum` stays on
+  `ImportTrackInput`.
 - `engines.node` is now `>=20` (was `>=18`): the lowest supported `convex`, 1.45.0, requires
   Node.js 20, so the package never ran on Node.js 18. The `convex` peer range is unchanged
   (`^1.45.0`).
