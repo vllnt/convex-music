@@ -25,8 +25,9 @@ crons.interval(
   {},
 );
 
-// Daily freshness sweep: flip past-window synced rows to stale (the auto-import
-// sweep re-syncs them). Per-kind so each batch is bounded.
+// Daily freshness sweep: flip past-window synced rows to stale (the refresh
+// sweep re-syncs them). Per-kind so each batch is bounded. Opt-in: a no-op until
+// the host calls `setRefreshEnabled(true)`.
 crons.interval("music:mark-stale-artists", { hours: 24 }, api.sync.mutations.markStale, {
   kind: "artist",
 });
@@ -38,8 +39,8 @@ crons.interval("music:mark-stale-tracks", { hours: 24 }, api.sync.mutations.mark
 // a fresh mount never auto-hammers providers.
 crons.interval("music:auto-import", { hours: 1 }, internal.sources.mutations.kickAutoImport, {});
 
-// Refresh sweep: re-sync rows the mark-stale sweep flagged. Per-kind, opt-in
-// (no stale rows → no-op).
+// Refresh sweep: re-sync rows the mark-stale sweep flagged. Per-kind. Opt-in: a
+// no-op until the host calls `setRefreshEnabled(true)`.
 crons.interval("music:refresh-artists", { hours: 6 }, api.sources.actions.runRefresh, {
   kind: "artist",
 });

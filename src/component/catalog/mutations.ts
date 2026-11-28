@@ -160,6 +160,7 @@ export const upsertArtist = mutation({
       updatedAt: now,
       syncStatus: "synced" as const,
       lastSyncedAt: now,
+      lastSyncError: undefined,
       nextSyncAt: now + stalenessWindowMs(merged.popularity),
     };
     let artistId: Id<"artists">;
@@ -234,6 +235,7 @@ async function upsertTrackRecord(
     updatedAt: now,
     syncStatus: "synced" as const,
     lastSyncedAt: now,
+    lastSyncError: undefined,
     nextSyncAt: now + stalenessWindowMs(merged.popularity),
   };
   let trackId: Id<"tracks">;

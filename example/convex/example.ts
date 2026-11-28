@@ -273,6 +273,12 @@ export const configure = mutation({
   handler: (ctx, args) => music.configure(ctx, args.provider, args.secrets),
 });
 
+export const setRefreshEnabled = mutation({
+  args: { enabled: v.boolean() },
+  returns: v.null(),
+  handler: (ctx, args) => music.setRefreshEnabled(ctx, args.enabled),
+});
+
 const importRequestArgs = {
   entityType: importEntityType,
   requestType: importMode,

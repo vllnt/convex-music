@@ -706,6 +706,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           null,
           Name
         >;
+        setRefreshEnabled: FunctionReference<
+          "mutation",
+          "internal",
+          { enabled: boolean },
+          null,
+          Name
+        >;
       };
     };
     imports: {

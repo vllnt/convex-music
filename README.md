@@ -98,6 +98,29 @@ host checks it. Host functions that return component rows use a loose return
 validator (`v.any()`), because a host cannot validate the component's
 `v.id("artists")` ids; the TypeScript types come from the `Music` methods.
 
+The scheduled refresh is off by default. Turn it on only if you want it: every
+6 hours it imports stale artists and tracks again from their providers, and
+that overwrites the fields it imports, including values your host wrote with
+`upsertArtist` or `upsertTrack`.
+
+```ts
+// convex/refresh.ts
+import { Music } from "@vllnt/convex-music";
+import { v } from "convex/values";
+
+import { components } from "./_generated/api";
+import { internalMutation } from "./_generated/server";
+
+const music = new Music(components.music);
+
+// Opt in to re-importing stale rows from providers (can overwrite host writes).
+export const enableRefresh = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: (ctx) => music.setRefreshEnabled(ctx, true),
+});
+```
+
 [![CI status](https://github.com/vllnt/convex-music/actions/workflows/ci.yml/badge.svg)](https://github.com/vllnt/convex-music/actions/workflows/ci.yml)
 
 ## API
@@ -132,6 +155,7 @@ Full reference: [docs/API.md](docs/API.md).
 | [`search(ctx, input)`](docs/API.md#search)                                                  | `Music` method, action                      | Search a provider; writes no catalog or cache rows                   |
 | [`resolveByIsrc(ctx, isrc, provider)`](docs/API.md#resolvebyisrc)                           | `Music` method, action                      | Catalog track by ISRC, else look it up on a provider and store it    |
 | [`configure(ctx, provider, secrets)`](docs/API.md#configure)                                | `Music` method, mutation                    | Store or replace a provider's credentials                            |
+| [`setRefreshEnabled(ctx, enabled)`](docs/API.md#setrefreshenabled)                          | `Music` method, mutation                    | Turn the scheduled refresh of stale rows on or off (off by default)  |
 | [`importArtist(ctx, input)`](docs/API.md#importartist)                                      | `Music` method, action                      | Import an artist by name or id, optionally with tracks               |
 | [`importTrack(ctx, input)`](docs/API.md#importtrack)                                        | `Music` method, action                      | Import a track and its artists, optionally its album                 |
 | [`importPlaylist(ctx, input)`](docs/API.md#importplaylist)                                  | `Music` method, action                      | Import a playlist and its tracks                                     |
@@ -372,6 +396,7 @@ it in the host with `error instanceof ConvexError` and read `error.data.code`.
 | `INVALID_LIMIT`     | `limit must be an integer between 1 and 500`                    | `sync.mutations.markStale` got a limit outside 1..500                                                                                                 | Pass 1..500, or omit it (default 200)                                          |
 | `INVALID_COUNT`     | `count must be a positive integer`                              | `sources.actions.consumeBudget` got a count below 1 or fractional                                                                                     | Pass a positive integer                                                        |
 | `INVALID_CADENCE`   | `cadenceMs must be a positive finite number of milliseconds`    | `addSource` got `cadenceMs` 0, negative, `NaN` or `Infinity`                                                                                          | Pass a positive number, or omit it to stop after the first successful import   |
+| `UNSUPPORTED_SOURCE_TARGET` | `unsupported source target: <kind> by <by> (supported: ...)` | `addSource` got a `kind` / `by` pair the auto-import sweep cannot import; `data` also carries `kind` and `by`                                     | Use artist by `name` or `providerId`, or track, playlist or album by `providerId` |
 | `INVALID_BATCH`     | `batch must be an integer between 1 and 500`                    | `imports.mutations.recoverAbandoned` or `pruneTerminal` got a batch outside 1..500                                                                    | Pass 1..500, or omit it (default 100)                                          |
 | `IMPORT_LEASE_LOST` | `import request is no longer running`                           | Internal; the host never sees this code. The import's request left `running` while the import ran, for example because the host called `imports.mutations.recoverAbandoned` with a `before` later than the request's last heartbeat. The import then throws the plain `Error` `Invalid import transition: stale -> failed` (an internal `stale -> completed` error from `markCompleted` is caught first and replaced by it) | Call `recoverAbandoned` with its default `before` (30 minutes for `running`; live imports renew their request at each step), then start the import again |
 
@@ -397,7 +422,15 @@ error text (`String(error)`) in the request's `errorSummary`, for example
 | `no artist found for "<name>"`                                              | `importArtist` by name found no search result                                                      | Check the name, or import by `providerId`                                                |
 | `import by providerId requires a providerId` (or `track`, `playlist`, `album import requires a providerId`) | An import got an empty `providerId`, or `targetMode: "providerId"` without one | Pass the provider id                                                                     |
 | `Invalid import transition: <from> -> <to>`                                 | An import tried to finish a request that is no longer `running`, after `IMPORT_LEASE_LOST`         | See `IMPORT_LEASE_LOST`                                                                  |
-| `unsupported source target: <kind> by <by>`                                 | A source whose `kind` / `by` pair the auto-import sweep cannot import; the sweep action stops there | Remove the source; see [Limits and gotchas](#limits-and-gotchas) for supported pairs     |
+
+A refresh never throws for a missing provider configuration. When no provider
+on a stale artist or track row can be called (each one needs credentials that
+`configure` never stored), the row gets `syncStatus: "failed"` and
+`lastSyncError: "no configured provider to refresh from (<providers>); ..."`
+(or `"row has no provider to refresh from; ..."` for a row with no provider),
+and the refresh sweep stops picking it. Call `configure` for one of those
+providers, then import the row again (for example `importArtist` by
+`providerId`); a successful import sets it back to `synced` and clears the error.
 
 Arguments of the wrong type, unknown fields, or an id from another table are
 rejected by Convex argument validation before the component runs.
@@ -429,13 +462,18 @@ rejected by Convex argument validation before the component runs.
   `running`, `retry_waiting`, `completed`, `failed`, `canceled` and `stale`.
 - An artist import that fails while importing tracks still completes; the
   error is in the request's `resultSummary`.
-- The component's crons always run. Every 24 hours artist and track rows past
-  their freshness window (popularity 70+: 7 days, 40+: 30 days, else 90 days)
-  are marked `stale`, and every 6 hours up to 10 stale artists and 10 stale tracks are
-  imported again from their providers. Imports and refreshes each have a budget
-  of 60 per hour. This freshness refresh covers only artists and tracks;
-  albums and playlists update only through a source's `cadenceMs`, a manual
-  import, or a host `upsertAlbum` / `upsertPlaylist` call.
+- The scheduled refresh is off by default: its crons run but do nothing until
+  the host calls `setRefreshEnabled(ctx, true)`. Once on, every 24 hours artist
+  and track rows past their freshness window (popularity 70+: 7 days, 40+: 30
+  days, else 90 days) are marked `stale`, and every 6 hours up to 10 stale
+  artists and 10 stale tracks are imported again from their providers. A
+  refresh overwrites the fields it imports, including values the host wrote with
+  `upsertArtist` / `upsertTrack`. Only providers that need no credentials or
+  were set up with `configure` are called; a row with none of them is marked
+  `failed` (see [Errors and fixes](#errors-and-fixes)). Imports and refreshes
+  each have a budget of 60 per hour. This freshness refresh covers only artists
+  and tracks; albums and playlists update only through a source's `cadenceMs`, a
+  manual import, or a host `upsertAlbum` / `upsertPlaylist` call.
 - The auto-import sweep reads the first 100 enabled sources and takes at most
   10 due ones per hourly run, in index order: never-imported sources first
   (oldest created first), then imported sources by oldest `lastImportedAt`.
@@ -445,8 +483,10 @@ rejected by Convex argument validation before the component runs.
   marked imported only when its import completes: a source without `cadenceMs`
   is imported once after its first success, and a failing source is retried
   every hour. The sweep imports artists by `name` or
-  `providerId`, and tracks, playlists and albums by `providerId`; any other
-  pair stops the sweep at that source every run.
+  `providerId`, and tracks, playlists and albums by `providerId`; `addSource`
+  rejects any other pair with `UNSUPPORTED_SOURCE_TARGET`. A source with another
+  pair stored by an earlier version is skipped like a source without `provider`.
+  Sources do not need `setRefreshEnabled`: registering one is the opt-in.
 - Import requests in a final state are deleted after 30 days. Active requests
   not updated for 10 minutes (30 minutes when `running`) are marked `stale`.
 - Credentials are stored in the component's `providerConfig` table and stay

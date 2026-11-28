@@ -20,9 +20,22 @@ All notable changes to this project are documented here. The format is based on
 - `pnpm test:package` packs the tarball, installs it in a temporary project with `convex` 1.45.0,
   checks the docs contract (`scripts/check-documentation.mjs`), type-checks every README example
   against the packed package and runs the README test example. CI and the publish workflow run it.
+- `Music.setRefreshEnabled(ctx, enabled)` (component `config.mutations.setRefreshEnabled`) turns the
+  scheduled freshness refresh on or off. It is stored in a new one-row `settings` table.
 
 ### Changed
 
+- **Breaking:** the scheduled freshness refresh is now opt-in, as documented. On a new or upgraded
+  mount the `music:mark-stale-*` and `music:refresh-*` crons still run but do nothing, and
+  `sync.mutations.markStale` / `sources.actions.runRefresh` return `0`, so catalog rows (including
+  rows the host wrote with `upsertArtist` / `upsertTrack`) are no longer re-imported from providers
+  unless you ask for it. To keep the scheduled refresh, call `music.setRefreshEnabled(ctx, true)`
+  once from a host mutation (see the README opt-in snippet). Registered sources are still imported
+  by the hourly auto-import cron without it.
+- **Breaking:** `sources.mutations.addSource` throws a `ConvexError` with code
+  `UNSUPPORTED_SOURCE_TARGET` (and `kind` / `by` in `data`) for a `kind` / `by` pair the auto-import
+  sweep cannot import. Supported: artist by `name` or `providerId`; track, playlist and album by
+  `providerId`. Remove or re-add any source with another pair.
 - **Breaking:** eight worker functions that only the component itself calls are now
   `internalQuery` / `internalMutation` / `internalAction`, so a host can no longer call them through
   `components.music`: `catalog.queries.getArtistByProvider`, `catalog.queries.getTrackByProvider`,
@@ -65,6 +78,17 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- A refresh no longer retries forever when a row's provider is not configured. The refresh sweep
+  now calls only the providers on a row that need no credentials or were set up with `configure`.
+  A stale artist or track with none of them is marked `syncStatus: "failed"` with a
+  `lastSyncError` naming its providers (or saying it has none), and the sweep stops picking it
+  (before, it was claimed, failed, recovered to `stale` and claimed again every sweep, recording a
+  failed import each time). One claim marks at most 25 such rows and the sweep then keeps going,
+  so rows after them are still refreshed. Configure the provider and import the row again; a successful import or upsert sets it back to
+  `synced` and clears `lastSyncError`.
+- The auto-import sweep skips a source with an unsupported `kind` / `by` pair (stored before
+  `addSource` checked it) and counts it in `skipped`, instead of throwing
+  `unsupported source target` and stopping the whole sweep every hour.
 - Reject invalid input with typed `ConvexError`s instead of storing bad rows or silently dropping
   results: non-finite `ttlMs` on `put` (`INVALID_TTL`), non-positive-integer `limit` / `scanLimit` /
   `count` on searches, `selectEligible`, album/playlist imports, the refresh and auto-import sweeps and

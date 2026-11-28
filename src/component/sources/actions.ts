@@ -20,7 +20,7 @@ import {
   importTrackFlow,
 } from "../imports/actions.js";
 import { assertCount, assertLimit } from "../guards.js";
-import { isDue } from "./mutations.js";
+import { type SourceTarget, isDue, sourceTarget } from "./mutations.js";
 
 /**
  * Auto-import throughput budgets — token buckets decoupled from cron frequency,
@@ -32,53 +32,50 @@ const rateLimiter = new RateLimiter(components.rateLimiter, {
   refresh: { kind: "token bucket", rate: AUTO_IMPORT_RATE_PER_HOUR, period: HOUR },
 });
 
-/** Dispatch a supported source target to its matching import entry point. */
-async function importSource(
+type SourceImporter = (
   ctx: ActionCtx,
   source: Doc<"sources">,
   prov: Provider,
-): Promise<ImportOutcome> {
-  if (source.kind === "artist") {
-    if (source.by === "name") {
-      return await importArtistFlow(ctx, {
-        provider: prov,
-        targetMode: "name",
-        name: source.value,
-        withTracks: source.withTracks,
-      });
-    }
-    if (source.by === "providerId") {
-      return await importArtistFlow(ctx, {
-        provider: prov,
-        targetMode: "providerId",
-        providerId: source.value,
-        withTracks: source.withTracks,
-      });
-    }
-  } else if (source.kind === "track" && source.by === "providerId") {
-    return await importTrackFlow(ctx, {
+) => Promise<ImportOutcome>;
+
+/**
+ * Each supported source target's import entry point. Keyed by `SourceTarget`,
+ * so a target added to `SOURCE_TARGETS` without an importer (or an importer
+ * without a target) is a compile error.
+ */
+const SOURCE_IMPORTERS: Record<SourceTarget, SourceImporter> = {
+  "artist:name": (ctx, source, prov) =>
+    importArtistFlow(ctx, {
       provider: prov,
-      providerId: source.value,
-    });
-  } else if (source.kind === "playlist" && source.by === "providerId") {
-    return await importPlaylistFlow(ctx, {
+      targetMode: "name",
+      name: source.value,
+      withTracks: source.withTracks,
+    }),
+  "artist:providerId": (ctx, source, prov) =>
+    importArtistFlow(ctx, {
       provider: prov,
+      targetMode: "providerId",
       providerId: source.value,
-    });
-  } else if (source.kind === "album" && source.by === "providerId") {
-    return await importAlbumFlow(ctx, {
-      provider: prov,
-      providerId: source.value,
-    });
-  }
-  throw new Error(`unsupported source target: ${source.kind} by ${source.by}`);
-}
+      withTracks: source.withTracks,
+    }),
+  "track:providerId": (ctx, source, prov) =>
+    importTrackFlow(ctx, { provider: prov, providerId: source.value }),
+  "playlist:providerId": (ctx, source, prov) =>
+    importPlaylistFlow(ctx, { provider: prov, providerId: source.value }),
+  "album:providerId": (ctx, source, prov) =>
+    importAlbumFlow(ctx, { provider: prov, providerId: source.value }),
+};
 
 /**
  * Run the refresh sweep: re-import up to `limit` stale catalog rows of a kind
- * from each provider already on their record (mode `refresh`), bringing them
+ * from each callable provider on their record (mode `refresh`), bringing them
  * back to `synced`. The freshness mechanism `markStale` flips rows to `stale`;
- * this re-syncs them. Opt-in by construction (no stale rows → no-op).
+ * this re-syncs them. Opt-in: a no-op until the host calls
+ * `setRefreshEnabled(true)`.
+ *
+ * A row with no callable provider (every provider on it needs credentials that
+ * `configure()` never stored) is marked `failed` with a `lastSyncError` by
+ * `claimNextStale` and never retried by the sweep.
  *
  * `refreshed` counts rows claimed + dispatched, not necessarily re-synced: a row
  * whose providers all fail stays `running` (the imports record their own failure
@@ -94,6 +91,9 @@ export const runRefresh = action({
   returns: v.object({ refreshed: v.number() }),
   handler: async (ctx, args): Promise<{ refreshed: number }> => {
     assertLimit(args.limit);
+    if (!(await ctx.runQuery(internal.config.queries.isRefreshEnabled, {}))) {
+      return { refreshed: 0 };
+    }
     const limit = args.limit ?? 10;
     let refreshed = 0;
     for (let i = 0; i < limit; i++) {
@@ -101,13 +101,16 @@ export const runRefresh = action({
       const { ok } = await rateLimiter.limit(ctx, "refresh");
       if (!ok) break;
       // Atomically claim the next stale row as `running` in one mutation, so two
-      // overlapping sweeps can't both refresh it. `null` => nothing left stale.
+      // overlapping sweeps can't both refresh it. `null` => nothing left stale;
+      // `capped` => the claim marked its maximum of unrefreshable rows `failed`
+      // and more may be stale, so claim again (still bounded by `limit`).
       // The re-import's upsert returns it to `synced`; `recoverStuckSyncs`
       // salvages a lease whose holder crashed.
       const row = await ctx.runMutation(internal.sync.mutations.claimNextStale, {
         kind: args.kind,
       });
       if (row === null) break;
+      if (row.status === "capped") continue;
       const providers: ReadonlyArray<{ provider: Provider; providerId: string }> =
         row.providers;
       if (args.kind === "artist") {
@@ -157,7 +160,10 @@ export const runAutoImport = action({
     let imported = 0;
     let skipped = 0;
     for (const source of due) {
-      if (source.provider === undefined) {
+      // `addSource` rejects unsupported targets; a row stored before that check
+      // is skipped rather than aborting the whole sweep.
+      const target = sourceTarget(source.kind, source.by);
+      if (source.provider === undefined || target === null) {
         skipped += 1;
         continue;
       }
@@ -165,7 +171,7 @@ export const runAutoImport = action({
       // (decoupled from how often the cron fires).
       const { ok } = await rateLimiter.limit(ctx, "autoImport");
       if (!ok) break;
-      const outcome = await importSource(ctx, source, source.provider);
+      const outcome = await SOURCE_IMPORTERS[target](ctx, source, source.provider);
       if (outcome.status === "completed") {
         await ctx.runMutation(internal.sources.mutations.touchSource, {
           sourceId: source._id,

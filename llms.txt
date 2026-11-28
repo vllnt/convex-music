@@ -24,10 +24,12 @@ provider id. Actions call providers:
 throwing. Providers: Spotify and Apple Music (credentials passed with
 `configure`, since a component cannot read environment variables), Deezer,
 MusicBrainz and Wikidata (no credentials; MusicBrainz and Wikidata supply
-artists only). Built-in crons prune the cache, mark rows stale and refresh
-them, and import registered sources (`sources.mutations.addSource`). Invalid
+artists only). Built-in crons prune the cache and import registered sources
+(`sources.mutations.addSource`). Marking rows stale and refreshing them is off
+until the host calls `setRefreshEnabled(ctx, true)`. Invalid
 input throws `ConvexError` with `data.code` `INVALID_ARGUMENT`, `INVALID_TTL`,
-`INVALID_LIMIT`, `INVALID_COUNT`, `INVALID_CADENCE` or `INVALID_BATCH`. The
+`INVALID_LIMIT`, `INVALID_COUNT`, `INVALID_CADENCE`, `INVALID_BATCH` or
+`UNSUPPORTED_SOURCE_TARGET`. The
 host owns auth and gameplay or editorial data.
 Multiple catalogs per mount and artist-image auto-sync are planned, not built.
 
