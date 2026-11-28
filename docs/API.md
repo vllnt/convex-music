@@ -283,8 +283,8 @@ setRefreshEnabled(ctx, enabled: boolean): Promise<null>
 Turns the scheduled freshness refresh on or off, stored in the component's
 `settings` table. It is off on a new mount: the `markStale` and `runRefresh`
 crons run but return `0` without reading or writing catalog rows. Call it once
-with `true` (for example next to `configure` in a setup mutation) to have stale
-artist and track rows imported again from their providers. A refresh overwrites
+with `true`, from its own host mutation, only if you want stale artist and
+track rows imported again from their providers. A refresh overwrites
 the fields it imports, including values written with `upsertArtist` /
 `upsertTrack`. Calling `sync.mutations.markStale` or
 `sources.actions.runRefresh` directly is also a no-op while it is off.

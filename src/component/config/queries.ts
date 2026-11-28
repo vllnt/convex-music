@@ -1,15 +1,10 @@
 import { v } from "convex/values";
 import { type QueryCtx, internalQuery } from "../_generated/server.js";
 import type { Provider } from "../../shared.js";
+import { NEEDS_CREDENTIALS } from "../providers/registry.js";
 import { provider, providerSecrets } from "../validators.js";
 
 type DbCtx = Pick<QueryCtx, "db">;
-
-/** Providers whose adapters need host-supplied credentials (`configure()`). */
-const CREDENTIALED_PROVIDERS: ReadonlySet<Provider> = new Set<Provider>([
-  "spotify",
-  "apple",
-]);
 
 /**
  * Whether a provider can be called right now: it needs no credentials, or the
@@ -19,7 +14,7 @@ export async function isProviderReady(
   ctx: DbCtx,
   prov: Provider,
 ): Promise<boolean> {
-  if (!CREDENTIALED_PROVIDERS.has(prov)) return true;
+  if (!NEEDS_CREDENTIALS[prov]) return true;
   const row = await ctx.db
     .query("providerConfig")
     .withIndex("by_provider", (q) => q.eq("provider", prov))

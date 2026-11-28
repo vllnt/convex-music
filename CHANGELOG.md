@@ -30,7 +30,7 @@ All notable changes to this project are documented here. The format is based on
   `sync.mutations.markStale` / `sources.actions.runRefresh` return `0`, so catalog rows (including
   rows the host wrote with `upsertArtist` / `upsertTrack`) are no longer re-imported from providers
   unless you ask for it. To keep the scheduled refresh, call `music.setRefreshEnabled(ctx, true)`
-  once, for example in the mutation that calls `configure`. Registered sources are still imported
+  once from a host mutation (see the README opt-in snippet). Registered sources are still imported
   by the hourly auto-import cron without it.
 - **Breaking:** `sources.mutations.addSource` throws a `ConvexError` with code
   `UNSUPPORTED_SOURCE_TARGET` (and `kind` / `by` in `data`) for a `kind` / `by` pair the auto-import
@@ -81,9 +81,10 @@ All notable changes to this project are documented here. The format is based on
 - A refresh no longer retries forever when a row's provider is not configured. The refresh sweep
   now calls only the providers on a row that need no credentials or were set up with `configure`.
   A stale artist or track with none of them is marked `syncStatus: "failed"` with a
-  `lastSyncError` naming its providers, and the sweep stops picking it (before, it was claimed,
-  failed, recovered to `stale` and claimed again every sweep, recording a failed import each time).
-  Configure the provider and import the row again; a successful import or upsert sets it back to
+  `lastSyncError` naming its providers (or saying it has none), and the sweep stops picking it
+  (before, it was claimed, failed, recovered to `stale` and claimed again every sweep, recording a
+  failed import each time). One claim marks at most 25 such rows and the sweep then keeps going,
+  so rows after them are still refreshed. Configure the provider and import the row again; a successful import or upsert sets it back to
   `synced` and clears `lastSyncError`.
 - The auto-import sweep skips a source with an unsupported `kind` / `by` pair (stored before
   `addSource` checked it) and counts it in `skipped`, instead of throwing

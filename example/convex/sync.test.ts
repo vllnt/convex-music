@@ -271,7 +271,7 @@ test("a stale row whose only provider is unconfigured fails once instead of retr
   expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
   const failed = await t.query(api.example.getArtist, { id });
   expect(failed?.syncStatus).toBe("failed");
-  expect(failed?.lastSyncError).toMatch(/no configured provider to refresh from \[spotify\]/);
+  expect(failed?.lastSyncError).toMatch(/no configured provider to refresh from \(spotify\)/);
   expect(await t.query(api.example.listImportRequests, { status: "failed" })).toHaveLength(0);
 
   // The recovery watchdog and later sweeps leave it alone: no retry loop.
@@ -332,18 +332,28 @@ test("refresh only calls the row's callable providers", async () => {
   ]);
 });
 
-test("one claim marks at most 25 unrefreshable rows; the next sweep continues", async () => {
+test("the claim cap does not end the sweep: a refreshable row after 25 unrefreshable ones is still refreshed", async () => {
   const t = await setup();
-  for (let index = 0; index < 26; index += 1) {
+  stubFailingFetch();
+  // 25 Spotify-only rows (no credentials) fill one claim's cap of failed rows.
+  for (let index = 0; index < 25; index += 1) {
     await t.mutation(api.example.upsertArtist, {
       provider: "spotify",
       externalId: `sp-${index}`,
       value: { name: `Artist ${index}`, genres: [] },
     });
   }
+  // Upserted last, so it is the last stale row in index order.
+  const musicbrainz = await t.mutation(api.example.upsertArtist, {
+    provider: "musicbrainz",
+    externalId: "mb-1",
+    value: { name: "MusicBrainz Artist", genres: [] },
+  });
   await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
-  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
-  expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(1);
-  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
+
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 1 });
   expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(0);
+  expect((await t.query(api.example.getArtist, { id: musicbrainz }))?.syncStatus).toBe(
+    "running",
+  );
 });

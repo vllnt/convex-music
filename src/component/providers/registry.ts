@@ -33,6 +33,19 @@ const REGISTRY: Record<Provider, ProviderFactory> = {
 };
 
 /**
+ * Whether each provider's adapter needs host-supplied credentials
+ * (`configure()`). Exhaustive by type: a new `Provider` without an entry is a
+ * compile error.
+ */
+export const NEEDS_CREDENTIALS: Record<Provider, boolean> = {
+  spotify: true,
+  apple: true,
+  musicbrainz: false,
+  deezer: false,
+  wikidata: false,
+};
+
+/**
  * Build the adapter for a provider.
  *
  * @param id - provider id.

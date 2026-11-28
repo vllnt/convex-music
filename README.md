@@ -57,9 +57,7 @@ export const setup = internalMutation({
     const clientId = process.env.SPOTIFY_CLIENT_ID;
     const clientSecret = process.env.SPOTIFY_CLIENT_SECRET;
     if (!clientId || !clientSecret) throw new Error("set the Spotify env vars");
-    await music.configure(ctx, "spotify", { clientId, clientSecret });
-    // Opt in to the scheduled refresh of stale rows (off by default).
-    return music.setRefreshEnabled(ctx, true);
+    return music.configure(ctx, "spotify", { clientId, clientSecret });
   },
 });
 
@@ -99,6 +97,29 @@ reads them and passes them to `configure`. The component never reads auth; the
 host checks it. Host functions that return component rows use a loose return
 validator (`v.any()`), because a host cannot validate the component's
 `v.id("artists")` ids; the TypeScript types come from the `Music` methods.
+
+The scheduled refresh is off by default. Turn it on only if you want it: every
+6 hours it imports stale artists and tracks again from their providers, and
+that overwrites the fields it imports, including values your host wrote with
+`upsertArtist` or `upsertTrack`.
+
+```ts
+// convex/refresh.ts
+import { Music } from "@vllnt/convex-music";
+import { v } from "convex/values";
+
+import { components } from "./_generated/api";
+import { internalMutation } from "./_generated/server";
+
+const music = new Music(components.music);
+
+// Opt in to re-importing stale rows from providers (can overwrite host writes).
+export const enableRefresh = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: (ctx) => music.setRefreshEnabled(ctx, true),
+});
+```
 
 [![CI status](https://github.com/vllnt/convex-music/actions/workflows/ci.yml/badge.svg)](https://github.com/vllnt/convex-music/actions/workflows/ci.yml)
 
@@ -405,7 +426,8 @@ error text (`String(error)`) in the request's `errorSummary`, for example
 A refresh never throws for a missing provider configuration. When no provider
 on a stale artist or track row can be called (each one needs credentials that
 `configure` never stored), the row gets `syncStatus: "failed"` and
-`lastSyncError: "no configured provider to refresh from [<providers>]; ..."`,
+`lastSyncError: "no configured provider to refresh from (<providers>); ..."`
+(or `"row has no provider to refresh from; ..."` for a row with no provider),
 and the refresh sweep stops picking it. Call `configure` for one of those
 providers, then import the row again (for example `importArtist` by
 `providerId`); a successful import sets it back to `synced` and clears the error.

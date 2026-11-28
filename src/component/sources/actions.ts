@@ -101,13 +101,16 @@ export const runRefresh = action({
       const { ok } = await rateLimiter.limit(ctx, "refresh");
       if (!ok) break;
       // Atomically claim the next stale row as `running` in one mutation, so two
-      // overlapping sweeps can't both refresh it. `null` => nothing left stale.
+      // overlapping sweeps can't both refresh it. `null` => nothing left stale;
+      // `capped` => the claim marked its maximum of unrefreshable rows `failed`
+      // and more may be stale, so claim again (still bounded by `limit`).
       // The re-import's upsert returns it to `synced`; `recoverStuckSyncs`
       // salvages a lease whose holder crashed.
       const row = await ctx.runMutation(internal.sync.mutations.claimNextStale, {
         kind: args.kind,
       });
       if (row === null) break;
+      if (row.status === "capped") continue;
       const providers: ReadonlyArray<{ provider: Provider; providerId: string }> =
         row.providers;
       if (args.kind === "artist") {

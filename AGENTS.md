@@ -100,8 +100,10 @@ src/
   (which playlists/artists, genre rules, game categories/attribution) stay host-side and reconcile
   into the registry (for example a host cron over its own definition lists). The
   component owns the generic "keep these synced" input, never the curated/categorized list. Sources
-  are given by natural identifier — artist **name**, playlist **url**, track **ISRC**, or provider id
-  (`targetMode`: `name`|`url`|`isrc`|`providerId`). A small `initialSources` mount seed is supported
+  are given by natural identifier or provider id. Supported today (`SOURCE_TARGETS`): artist by
+  **name** or **providerId**; track, playlist and album by **providerId**. Not yet supported
+  (`addSource` rejects them): playlist by **url**, track by **ISRC**, and the other pairs of the
+  `targetMode` set (`name`|`url`|`isrc`|`providerId`|`entityId`). A small `initialSources` mount seed is supported
   (zero-config bootstrap); a real evolving catalog uses the runtime `sources` registry + import
   primitives. "Fill" is a declaration — import is async/external, so the engine reconciles toward the
   sources (no synchronous "filled at mount"); `listSources` + sync-status report what's populated.

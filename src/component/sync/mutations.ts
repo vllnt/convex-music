@@ -96,25 +96,30 @@ const DEFAULT_SYNC_LEASE_MS = 10 * 60 * 1000;
  * find + claim are one mutation, so two concurrent refresh sweeps can never both
  * take the same row — Convex serializes the conflicting patch and the loser
  * re-reads (the row is now `running`, no longer `stale`) and moves on. Returns
- * the claimed row's callable providers (needing no credentials, or configured
- * with `configure()`), or `null` when none are stale. A stale row with no
- * callable provider is marked `failed` with a `lastSyncError` instead of being
- * claimed, so it is not retried every sweep. The re-import's upsert returns a
- * claimed row to `synced`; `recoverStuckSyncs` salvages a lease whose holder
- * crashed. Replaces a blind patch-by-id, which had no compare-and-set and could
- * double-claim across action/mutation boundaries.
+ * `{ status: "claimed", providers }` with the claimed row's callable providers
+ * (needing no credentials, or configured with `configure()`), or `null` when
+ * none are stale. A stale row with no callable provider is marked `failed` with
+ * a `lastSyncError` instead of being claimed, so it is not retried every sweep;
+ * after `MAX_UNREFRESHABLE_PER_CLAIM` such rows in one call it returns
+ * `{ status: "capped" }` (more rows may still be stale) so the caller can claim
+ * again. The re-import's upsert returns a claimed row to `synced`;
+ * `recoverStuckSyncs` salvages a lease whose holder crashed. Replaces a blind
+ * patch-by-id, which had no compare-and-set and could double-claim across
+ * action/mutation boundaries.
  */
 export const claimNextStale = internalMutation({
   args: { kind: v.union(v.literal("artist"), v.literal("track")) },
   returns: v.union(
     v.null(),
     v.object({
+      status: v.literal("claimed"),
       providers: v.array(v.object({ provider, providerId: v.string() })),
     }),
+    v.object({ status: v.literal("capped") }),
   ),
   handler: async (ctx, args) => {
     const now = Date.now();
-    for (let skipped = 0; skipped < MAX_UNREFRESHABLE_PER_CLAIM; skipped++) {
+    for (let marked = 0; marked < MAX_UNREFRESHABLE_PER_CLAIM; marked++) {
       const stale = await nextStale(ctx, args.kind);
       if (stale === null) return null;
       const ready: Array<{ provider: Provider; providerId: string }> = [];
@@ -129,7 +134,10 @@ export const claimNextStale = internalMutation({
         const names = stale.row.providers.map((entry) => entry.provider);
         await patchSync(ctx, stale, {
           syncStatus: "failed",
-          lastSyncError: `no configured provider to refresh from [${names.join(", ")}]; call configure() for one of them, then re-import the row`,
+          lastSyncError:
+            names.length === 0
+              ? "row has no provider to refresh from; import it from a provider to link one"
+              : `no configured provider to refresh from (${names.join(", ")}); call configure() for one of them, then re-import the row`,
           updatedAt: now,
         });
         continue;
@@ -137,9 +145,9 @@ export const claimNextStale = internalMutation({
       await patchSync(ctx, stale, { syncStatus: "running", updatedAt: now });
       // Only the callable providers are refreshed, so an unconfigured one never
       // records a failed import each sweep.
-      return { providers: ready };
+      return { status: "claimed" as const, providers: ready };
     }
-    return null;
+    return { status: "capped" as const };
   },
 });
 
