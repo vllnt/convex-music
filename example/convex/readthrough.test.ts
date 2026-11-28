@@ -333,6 +333,20 @@ test("an unconfigured provider rejects", async () => {
   ).rejects.toThrow(/No credentials configured/);
 });
 
+test("fetchTrack, search and resolveByIsrc reject an unconfigured provider", async () => {
+  const t = setup();
+  stubFetch([SPOTIFY_TOKEN]);
+  await expect(
+    t.action(api.example.fetchTrack, { provider: "apple", externalId: "t1" }),
+  ).rejects.toThrow(/No credentials configured for provider "apple"/);
+  await expect(
+    t.action(api.example.search, { provider: "apple", query: "x", type: "artist" }),
+  ).rejects.toThrow(/No credentials configured for provider "apple"/);
+  await expect(
+    t.action(api.example.resolveByIsrc, { isrc: "USNONE0000001", provider: "spotify" }),
+  ).rejects.toThrow(/No credentials configured for provider "spotify"/);
+});
+
 test("a missing credential field rejects", async () => {
   const t = setup();
   await t.mutation(api.example.configure, {

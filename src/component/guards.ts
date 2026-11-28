@@ -10,22 +10,36 @@ export function assertNonEmpty(value: string, name: string): void {
   }
 }
 
-/** Reject `limit` values that are not positive integers (NaN, 0, negative, fractional). */
-export function assertLimit(value: number | undefined, name = "limit"): void {
-  if (value !== undefined && !(Number.isInteger(value) && value >= 1)) {
+/**
+ * Reject `limit` values that are not integers of at least `min` (NaN, negative,
+ * fractional, and 0 unless `min` is 0). `min` is 1 by default; the list queries
+ * pass 0 because a limit of 0 has always returned an empty page there.
+ */
+export function assertLimit(
+  value: number | undefined,
+  name = "limit",
+  min: 0 | 1 = 1,
+): void {
+  if (value !== undefined && !(Number.isInteger(value) && value >= min)) {
     throw new ConvexError({
       code: "INVALID_LIMIT",
-      message: `${name} must be a positive integer`,
+      message: `${name} must be a ${min === 1 ? "positive" : "non-negative"} integer`,
     });
   }
 }
 
-/** Reject token counts that are not positive integers. */
-export function assertCount(value: number): void {
+/** Reject token counts that are not positive integers, or exceed `max`. */
+export function assertCount(value: number, max: number): void {
   if (!(Number.isInteger(value) && value >= 1)) {
     throw new ConvexError({
       code: "INVALID_COUNT",
       message: "count must be a positive integer",
+    });
+  }
+  if (value > max) {
+    throw new ConvexError({
+      code: "INVALID_COUNT",
+      message: `count must be at most ${String(max)}, the budget's hourly capacity`,
     });
   }
 }

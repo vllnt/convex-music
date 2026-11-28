@@ -396,6 +396,59 @@ test("searchArtists + searchTracks find by name/title", async () => {
   expect(tracksLimited).toHaveLength(1);
 });
 
+test("searchArtists and searchTracks return at most 20 rows by default and at most limit", async () => {
+  const t = setup();
+  for (let i = 0; i < 25; i++) {
+    await t.mutation(api.example.upsertArtist, {
+      provider: "deezer",
+      externalId: `z${String(i)}`,
+      value: artist({ name: `Zebra Group ${String(i)}` }),
+    });
+    await t.mutation(api.example.upsertTrack, {
+      provider: "deezer",
+      externalId: `zt${String(i)}`,
+      value: track({ title: `Zebra Tune ${String(i)}`, isrc: `ZEBRA${String(i).padStart(7, "0")}` }),
+    });
+  }
+  expect(await t.query(api.example.searchArtists, { query: "Zebra" })).toHaveLength(20);
+  expect(await t.query(api.example.searchArtists, { query: "Zebra", limit: 5 })).toHaveLength(5);
+  expect(await t.query(api.example.searchTracks, { query: "Zebra" })).toHaveLength(20);
+  expect(await t.query(api.example.searchTracks, { query: "Zebra", limit: 3 })).toHaveLength(3);
+});
+
+test("selectEligible is deterministic per salt and only draws from the first scanLimit rows", async () => {
+  const t = setup();
+  const ids: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    ids.push(
+      await t.mutation(api.example.upsertArtist, {
+        provider: "deezer",
+        externalId: `r${String(i)}`,
+        value: artist({ name: `Rotation ${String(i)}` }),
+      }),
+    );
+  }
+  const order = async (salt: string) =>
+    (await t.query(api.example.selectEligible, { kind: "artist", limit: 12, salt })).map(
+      (row: { _id: string }) => row._id,
+    );
+  expect(await order("day-a")).toEqual(await order("day-a"));
+  expect(await order("day-a")).not.toEqual(await order("day-b"));
+  const utcDay = () => new Date().toISOString().slice(0, 10);
+  const dayBefore = utcDay();
+  const byDefault = (await t.query(api.example.selectEligible, { kind: "artist", limit: 12 })).map(
+    (row: { _id: string }) => row._id,
+  );
+  const dayAfter = utcDay();
+  expect([await order(dayBefore), await order(dayAfter)]).toContainEqual(byDefault);
+  const scanned = await t.query(api.example.selectEligible, {
+    kind: "artist",
+    limit: 12,
+    scanLimit: 3,
+  });
+  expect(scanned.map((row: { _id: string }) => row._id).sort()).toEqual(ids.slice(0, 3).sort());
+});
+
 test("selectEligible returns rotated rows, excludes ids, honors salt + scanLimit", async () => {
   const t = setup();
   const ids: string[] = [];

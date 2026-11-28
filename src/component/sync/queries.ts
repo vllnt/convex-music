@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { query } from "../_generated/server.js";
+import { assertLimit } from "../guards.js";
 import { artistDoc, trackDoc } from "../validators.js";
 
 /** Default rows returned per listStale call. */
@@ -18,6 +19,7 @@ export const listStale = query({
   },
   returns: v.union(v.array(artistDoc), v.array(trackDoc)),
   handler: async (ctx, args) => {
+    assertLimit(args.limit, "limit", 0);
     const take = args.limit ?? DEFAULT_LIMIT;
     if (args.kind === "artist") {
       return await ctx.db

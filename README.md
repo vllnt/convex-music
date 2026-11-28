@@ -394,7 +394,9 @@ it in the host with `error instanceof ConvexError` and read `error.data.code`.
 | `INVALID_TTL`       | `ttlMs must be a finite number of milliseconds`                 | `put` got `ttlMs` `NaN` or `Infinity`                                                                                                                 | Pass a finite number, or omit `ttlMs` for an entry that never expires          |
 | `INVALID_LIMIT`     | `limit must be a positive integer` (or `scanLimit`)             | `searchArtists`, `searchTracks`, `selectEligible`, `importPlaylist`, `importAlbum`, `runRefresh` or `runAutoImport` got a limit below 1 or fractional | Pass a positive integer, or omit it                                            |
 | `INVALID_LIMIT`     | `limit must be an integer between 1 and 500`                    | `sync.mutations.markStale` got a limit outside 1..500                                                                                                 | Pass 1..500, or omit it (default 200)                                          |
+| `INVALID_LIMIT`     | `limit must be a non-negative integer`                          | `sources.queries.listSources`, `imports.queries.listRequests`, `sync.queries.listStale` or `sync.mutations.recoverStuckSyncs` got a negative, fractional or `NaN` limit (0 returns nothing) | Pass 0 or a positive integer, or omit it                                       |
 | `INVALID_COUNT`     | `count must be a positive integer`                              | `sources.actions.consumeBudget` got a count below 1 or fractional                                                                                     | Pass a positive integer                                                        |
+| `INVALID_COUNT`     | `count must be at most 60, the budget's hourly capacity`        | `sources.actions.consumeBudget` got a count above 60, which the budget can never allow                                                                | Pass 60 or less; spread a larger burst over several calls                      |
 | `INVALID_CADENCE`   | `cadenceMs must be a positive finite number of milliseconds`    | `addSource` got `cadenceMs` 0, negative, `NaN` or `Infinity`                                                                                          | Pass a positive number, or omit it to stop after the first successful import   |
 | `UNSUPPORTED_SOURCE_TARGET` | `unsupported source target: <kind> by <by> (supported: ...)` | `addSource` got a `kind` / `by` pair the auto-import sweep cannot import; `data` also carries `kind` and `by`                                     | Use artist by `name` or `providerId`, or track, playlist or album by `providerId` |
 | `INVALID_BATCH`     | `batch must be an integer between 1 and 500`                    | `imports.mutations.recoverAbandoned` or `pruneTerminal` got a batch outside 1..500                                                                    | Pass 1..500, or omit it (default 100)                                          |
@@ -449,6 +451,13 @@ rejected by Convex argument validation before the component runs.
 - Catalog tracks need an ISRC. Imports skip provider tracks without one.
   Playlist and album imports first look those tracks up again in one batch
   when the provider supports it (Spotify and Apple Music).
+- Deezer's album track list and artist top tracks carry no ISRC, and Deezer has
+  no batch lookup, so Deezer `importAlbum` and `importArtist` with
+  `tracks: "top"` or `"all"` store the album or artist but import no tracks
+  (the same holds for album sources and for artist sources with `withTracks`).
+  Deezer `importPlaylist`, `importTrack`, `fetchTrack` and `resolveByIsrc` get
+  ISRCs. Import Deezer tracks one by one, or use Spotify or Apple Music for
+  album and artist tracks.
 - Artists merge by provider id, else by case-normalized name: two different
   artists with the same name become one row.
 - MusicBrainz and Wikidata supply artists only: artist fetch and artist search
@@ -508,8 +517,9 @@ rejected by Convex argument validation before the component runs.
 - Optional peer dependency `react@^18.0.0 || ^19.0.0`, only for
   `@vllnt/convex-music/react`.
 - ES modules only. The component runs in the default Convex runtime, not
-  Node.js. `package.json` declares Node.js `>=18`; the convex CLI needs Node.js
-  20 or later (22 or later from convex 1.49).
+  Node.js. `package.json` declares Node.js `>=20`, the lowest version
+  `convex` 1.45.0 supports; the convex CLI needs Node.js 22 or later from
+  convex 1.49.
 - `@vllnt/convex-music/test` needs `convex-test`, `vitest`, `vite` and
   `@edge-runtime/vm`, with the Vitest config shown under Testing.
 

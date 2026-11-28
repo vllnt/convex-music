@@ -299,9 +299,10 @@ importArtist(ctx, input: ImportArtistInput): Promise<ImportResult>
 With `targetMode: "name"` it imports the provider's first search hit for
 `name`; with `"providerId"` it imports `providerId`. `tracks` is `"none"`
 (default), `"top"` (the provider's top tracks) or `"all"` (the tracks of every
-album). `withTracks: true` means `"top"` when `tracks` is unset. A failure
-while importing tracks still completes the import; the error is appended to
-the request's `resultSummary`.
+album). Tracks without an ISRC are skipped; Deezer's top and album track lists
+have none, so a Deezer artist import stores no tracks. `withTracks: true`
+means `"top"` when `tracks` is unset. A failure while importing tracks still
+completes the import; the error is appended to the request's `resultSummary`.
 
 ### `importTrack`
 
@@ -330,7 +331,9 @@ importAlbum(ctx, input: ImportAlbumInput): Promise<ImportResult>
 ```
 
 Imports the album, its tracks (at most `limit` when set) and their artists.
-Throws `INVALID_LIMIT` when `limit` is not a positive integer.
+Throws `INVALID_LIMIT` when `limit` is not a positive integer. Tracks without
+an ISRC are skipped; Deezer's album track list has none, so a Deezer album
+import stores the album with no tracks.
 
 All four imports create an import request and run it inside the same action;
 they are not resumable. When an active request has the same target, mode,
@@ -761,7 +764,7 @@ Call these from your own host functions with `ctx.runQuery`,
 | `sources.queries.listSources`       | query    | `{ enabledOnly?, limit? }` (default 100)                            | Source rows                                     |
 | `sources.actions.runAutoImport`     | action   | `{ limit?, now? }` (default 10)                                     | `{ imported, skipped }`                         |
 | `sources.actions.runRefresh`        | action   | `{ kind, limit? }` (default 10)                                     | `{ refreshed }` (`0` until `setRefreshEnabled(true)`) |
-| `sources.actions.consumeBudget`     | action   | `{ budget: "autoImport" \| "refresh", count }`                      | `boolean` (whether the budget allowed it)       |
+| `sources.actions.consumeBudget`     | action   | `{ budget: "autoImport" \| "refresh", count }` (count 1..60)        | `boolean` (whether the budget allowed it)       |
 | `imports.queries.getRequest`        | query    | `{ requestId }`                                                     | Import request or `null`                        |
 | `imports.queries.listRequests`      | query    | `{ status, limit? }` (default 50, newest first)                     | Import requests                                 |
 | `imports.mutations.createRequest`   | mutation | request fields                                                      | `{ requestId, deduped, status }` (does not run) |
@@ -819,8 +822,8 @@ Invalid input throws a `ConvexError` whose `data` is `{ code, message }`.
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `INVALID_ARGUMENT`  | `put`, `upsertArtist`, `upsertTrack`, `upsertPlaylist`, `upsertAlbum`, `sources.mutations.addSource`: an empty required string                       |
 | `INVALID_TTL`       | `put`: non-finite `ttlMs`                                                                                                                           |
-| `INVALID_LIMIT`     | `searchArtists`, `searchTracks`, `selectEligible`, `importPlaylist`, `importAlbum`, `runRefresh`, `runAutoImport` (positive integer); `markStale` (1..500) |
-| `INVALID_COUNT`     | `sources.actions.consumeBudget`: `count` not a positive integer                                                                                     |
+| `INVALID_LIMIT`     | `searchArtists`, `searchTracks`, `selectEligible`, `importPlaylist`, `importAlbum`, `runRefresh`, `runAutoImport` (positive integer); `markStale` (1..500); `listSources`, `listRequests`, `listStale`, `recoverStuckSyncs` (non-negative integer; 0 returns nothing) |
+| `INVALID_COUNT`     | `sources.actions.consumeBudget`: `count` not a positive integer, or above 60 (the budget's hourly capacity)                                          |
 | `INVALID_CADENCE`   | `sources.mutations.addSource`: `cadenceMs` not a positive finite number                                                                             |
 | `UNSUPPORTED_SOURCE_TARGET` | `sources.mutations.addSource`: a `kind` / `by` pair the auto-import sweep cannot import; `data` also has `kind` and `by`                     |
 | `INVALID_BATCH`     | `imports.mutations.recoverAbandoned`, `imports.mutations.pruneTerminal`: `batch` outside 1..500                                                    |

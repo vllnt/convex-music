@@ -8,6 +8,7 @@ import {
 } from "../_generated/server.js";
 import type { Provider } from "../../shared.js";
 import { isProviderReady, readRefreshEnabled } from "../config/queries.js";
+import { assertLimit } from "../guards.js";
 import { provider } from "../validators.js";
 /** Default due rows processed per markStale run. */
 const DEFAULT_LIMIT = 200;
@@ -219,6 +220,7 @@ export const recoverStuckSyncs = mutation({
   handler: async (ctx, args) => {
     const at = args.now ?? Date.now();
     const cutoff = at - (args.leaseMs ?? DEFAULT_SYNC_LEASE_MS);
+    assertLimit(args.limit, "limit", 0);
     const take = args.limit ?? DEFAULT_LIMIT;
     if (args.kind === "artist") {
       const rows = await ctx.db

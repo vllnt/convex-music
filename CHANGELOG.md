@@ -4,38 +4,43 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-11-28
 
 ### Added
 
 - The npm package now ships `docs/API.md`, `CHANGELOG.md` and `llms.txt`, so the docs in
-  `node_modules/@vllnt/convex-music/` match the installed version. `llms.txt` links the bundled
-  files with relative paths, and a test fails when a required file is missing from the tarball.
-- `docs/API.md` documents the entry points and the public component functions that have no
-  `Music` client method.
-- README, `docs/API.md` and `llms.txt` follow the shared vllnt docs layout: When to use, Quick
-  start, an API table of every export, an errors table of every error code and message, limits,
-  compatibility and links. `docs/API.md` has one heading per export and `Music` method and lists
-  the component crons. Every export has a TSDoc summary.
-- `pnpm test:package` packs the tarball, installs it in a temporary project with `convex` 1.45.0,
-  checks the docs contract (`scripts/check-documentation.mjs`), type-checks every README example
-  against the packed package and runs the README test example. CI and the publish workflow run it.
+  `node_modules/@vllnt/convex-music/` match the installed version. `docs/API.md` has one heading
+  per export and `Music` method, the public component functions that have no `Music` client
+  method, the component crons and every error code; `llms.txt` links the bundled files with
+  relative paths. Every export has a TSDoc summary.
 - `Music.setRefreshEnabled(ctx, enabled)` (component `config.mutations.setRefreshEnabled`) turns the
   scheduled freshness refresh on or off. It is stored in a new one-row `settings` table.
 
 ### Changed
 
 - **Breaking:** the scheduled freshness refresh is now opt-in, as documented. On a new or upgraded
-  mount the `music:mark-stale-*` and `music:refresh-*` crons still run but do nothing, and
-  `sync.mutations.markStale` / `sources.actions.runRefresh` return `0`, so catalog rows (including
-  rows the host wrote with `upsertArtist` / `upsertTrack`) are no longer re-imported from providers
-  unless you ask for it. To keep the scheduled refresh, call `music.setRefreshEnabled(ctx, true)`
-  once from a host mutation (see the README opt-in snippet). Registered sources are still imported
-  by the hourly auto-import cron without it.
+  mount the `music:mark-stale-*` and `music:refresh-*` crons still run but do nothing:
+  `sync.mutations.markStale` returns `0` and `sources.actions.runRefresh` returns
+  `{ refreshed: 0 }`, so catalog rows (including rows the host wrote with `upsertArtist` /
+  `upsertTrack`) are no longer re-imported from providers unless you ask for it. To keep the
+  scheduled refresh, call `music.setRefreshEnabled(ctx, true)` once from a host mutation (see the
+  README opt-in snippet). Registered sources are still imported by the hourly auto-import cron
+  without it.
 - **Breaking:** `sources.mutations.addSource` throws a `ConvexError` with code
   `UNSUPPORTED_SOURCE_TARGET` (and `kind` / `by` in `data`) for a `kind` / `by` pair the auto-import
   sweep cannot import. Supported: artist by `name` or `providerId`; track, playlist and album by
   `providerId`. Remove or re-add any source with another pair.
+- **Breaking:** invalid input that 0.1.0 accepted now throws a typed `ConvexError` (codes in
+  `docs/API.md`) instead of storing a bad row or silently returning nothing: `limit: 0`, a
+  negative or a non-integer `limit` on `searchArtists`, `searchTracks`, `selectEligible`,
+  `importPlaylist`, `importAlbum`, `runRefresh` and `runAutoImport`, or such a `scanLimit` on
+  `selectEligible` (`INVALID_LIMIT`); a `count`
+  that is not a positive integer on `consumeBudget` (`INVALID_COUNT`); a non-finite `ttlMs` on
+  `put` (`INVALID_TTL`); a `cadenceMs` of 0 or less, or non-finite, on `addSource` (`INVALID_CADENCE`); and an empty
+  `externalId` (`put`, `upsertArtist`, `upsertTrack`), empty `isrc`, empty or whitespace-only artist
+  `name`, empty `providerId` (`upsertPlaylist`, `upsertAlbum`) or empty source `value`
+  (`INVALID_ARGUMENT`). Pass positive integer limits (or omit them), finite TTLs and non-empty ids
+  and names.
 - **Breaking:** eight worker functions that only the component itself calls are now
   `internalQuery` / `internalMutation` / `internalAction`, so a host can no longer call them through
   `components.music`: `catalog.queries.getArtistByProvider`, `catalog.queries.getTrackByProvider`,
@@ -45,14 +50,20 @@ All notable changes to this project are documented here. The format is based on
   in `docs/API.md`; use `importArtist` / `importTrack` / `importPlaylist` / `importAlbum` and
   `fetchArtist` / `fetchTrack` instead. A breaking change in a `0.x` package ships as a minor, so this
   release is `0.2.0`.
-- Unit-test files are no longer included in the published tarball.
-- `package.json` `description` and `keywords` name the stack and the supported providers.
+- **Breaking:** `ImportPlaylistInput` and `ImportAlbumInput` no longer have a `withAlbum` field. A
+  call that set it to `true` or `false` already failed at runtime with an extra-field error; a call
+  that set it to `undefined` worked, because Convex drops `undefined` fields, and now fails to
+  compile. Remove `withAlbum` from your `importPlaylist` / `importAlbum` calls. `withAlbum` stays on
+  `ImportTrackInput`.
+- `engines.node` is now `>=20` (was `>=18`): the lowest supported `convex`, 1.45.0, requires
+  Node.js 20, so the package never ran on Node.js 18. The `convex` peer range is unchanged
+  (`^1.45.0`).
 - Runtime dependencies: `@convex-dev/rate-limiter` ^0.3.2 -> ^0.4.3 and `@convex-dev/action-cache`
   ^0.3.1 -> ^0.3.2. rate-limiter 0.4 adds a nested `batchWorker` child component and a
   `pendingUpdates` table; the next deploy creates them, and the host needs no migration.
-- Document how to use the `/test` entry in a consuming app (needs `convex-test` and `vitest`).
-- Every push to `main` publishes a `canary` build; it no longer depends on a repository variable
-  or on which files the push changes.
+  rate-limiter 0.4.3 also depends on `@convex-dev/batch-worker` and `convex-helpers` ^0.1.127
+  (0.3.2 had no dependencies), and the newest `convex-helpers` declares `convex@^1.49.0`, so
+  installing with `convex` 1.45 to 1.48 can print an unmet-peer warning.
 - Import entry points run their traversal in the same action instead of a nested
   `ctx.runAction` (-1 action invocation per import, and per auto-import / refresh source), and
   name-targeted artist imports search through the adapter directly (-1 more action).
@@ -64,17 +75,12 @@ All notable changes to this project are documented here. The format is based on
 - The hourly auto-import cron runs a mutation that schedules the auto-import action only when an
   enabled source is due, so no auto-import action runs while no source is due. The two 6-hourly
   refresh actions (artists and tracks) still run.
-- Development dependency updates: `convex` 1.51.0, `convex-test` 0.0.73, `vitest` /
-  `@vitest/coverage-v8` 5.1.1, `eslint` 10, `jsdom` 31 and `@vllnt/typescript` 3 (its new
-  strictness flags are on, except `exactOptionalPropertyTypes`, which would change the public
-  types). The `ws` override moves to ^8.23.0 for
-  GHSA-37g9-w4hg-h9qr (dev-only, through the `convex` CLI). The `convex` peer range is unchanged.
-- Internal: CI and the publish workflow set up pnpm through Corepack, so every action in
-  `ci.yml` and `publish.yml` is GitHub's own, and every workflow action outside the shared leak
-  gate is pinned to a commit; a newer push cancels a pull request's CI run, but a `main` run
-  already in progress is never cancelled; `pnpm test:package` installs with the repository's
-  pinned pnpm; there is no update bot, and dependency updates are a manual pass under the 7-day
-  release-age rule.
+- Unit-test files are no longer included in the published tarball. `package.json` `description`,
+  `keywords` and `homepage` (now the package page) name the stack and the supported providers.
+- The README documents the `/test` entry in a consuming app (needs `convex-test` and `vitest`), and
+  that Deezer `importAlbum` and `importArtist` with `tracks: "top"` / `"all"` import no tracks,
+  because Deezer's album and top-track lists carry no ISRC.
+- Internal: dependency, CI, packaging-test and test-coverage updates.
 
 ### Fixed
 
@@ -84,22 +90,17 @@ All notable changes to this project are documented here. The format is based on
   `lastSyncError` naming its providers (or saying it has none), and the sweep stops picking it
   (before, it was claimed, failed, recovered to `stale` and claimed again every sweep, recording a
   failed import each time). One claim marks at most 25 such rows and the sweep then keeps going,
-  so rows after them are still refreshed. Configure the provider and import the row again; a successful import or upsert sets it back to
-  `synced` and clears `lastSyncError`.
+  so rows after them are still refreshed. Configure the provider and import the row again; a
+  successful import or upsert sets it back to `synced` and clears `lastSyncError`.
 - The auto-import sweep skips a source with an unsupported `kind` / `by` pair (stored before
   `addSource` checked it) and counts it in `skipped`, instead of throwing
   `unsupported source target` and stopping the whole sweep every hour.
-- Reject invalid input with typed `ConvexError`s instead of storing bad rows or silently dropping
-  results: non-finite `ttlMs` on `put` (`INVALID_TTL`), non-positive-integer `limit` / `scanLimit` /
-  `count` on searches, `selectEligible`, album/playlist imports, the refresh and auto-import sweeps and
-  `consumeBudget` (`INVALID_LIMIT`, `INVALID_COUNT`), non-positive `cadenceMs` on `addSource`
-  (`INVALID_CADENCE`), and empty identifiers on `put` and the catalog upserts / `addSource`
-  (`INVALID_ARGUMENT`). Error codes are listed in `docs/API.md`.
-- Docs drift: `NormalizedTrack` lists `genres`, `popularity` and `albumId`; `recoverStuckSyncs` is no
-  longer listed as throwing `INVALID_LIMIT`; `addSource` lists the targets the sweep imports.
-- `ImportPlaylistInput` and `ImportAlbumInput` no longer accept `withAlbum`. The component's
-  `importPlaylist` / `importAlbum` validators never accepted it, so a call that set it type-checked
-  but failed at runtime with an extra-field error. `withAlbum` stays on `ImportTrackInput`.
+- A negative, fractional or `NaN` `limit` on `sources.queries.listSources`,
+  `imports.queries.listRequests`, `sync.queries.listStale` and `sync.mutations.recoverStuckSyncs`
+  throws `INVALID_LIMIT` instead of an uncoded `TypeError` from the database; `limit: 0` still
+  returns nothing.
+- `sources.actions.consumeBudget` with a `count` above 60 (the budget's hourly capacity) throws
+  `INVALID_COUNT` instead of a plain rate-limiter `Error`.
 
 ## [0.1.0] - 2026-09-01
 

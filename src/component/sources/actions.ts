@@ -27,10 +27,11 @@ import { type SourceTarget, isDue, sourceTarget } from "./mutations.js";
  * separate for new-source import vs stale-row refresh. Default 60/hour each.
  */
 export const AUTO_IMPORT_RATE_PER_HOUR = 60;
-const rateLimiter = new RateLimiter(components.rateLimiter, {
+const BUDGETS = {
   autoImport: { kind: "token bucket", rate: AUTO_IMPORT_RATE_PER_HOUR, period: HOUR },
   refresh: { kind: "token bucket", rate: AUTO_IMPORT_RATE_PER_HOUR, period: HOUR },
-});
+} as const;
+const rateLimiter = new RateLimiter(components.rateLimiter, BUDGETS);
 
 type SourceImporter = (
   ctx: ActionCtx,
@@ -196,7 +197,7 @@ export const consumeBudget = action({
   },
   returns: v.boolean(),
   handler: async (ctx, args): Promise<boolean> => {
-    assertCount(args.count);
+    assertCount(args.count, BUDGETS[args.budget].rate);
     const { ok } = await rateLimiter.limit(ctx, args.budget, {
       count: args.count,
     });
