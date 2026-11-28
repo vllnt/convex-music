@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Superseded PR runs are cancelled; every push to main keeps its own full run.
+  # Superseded PR runs are cancelled; a main run already in progress is never cancelled.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
