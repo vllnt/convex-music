@@ -31,9 +31,10 @@ All notable changes to this project are documented here. The format is based on
   sweep cannot import. Supported: artist by `name` or `providerId`; track, playlist and album by
   `providerId`. Remove or re-add any source with another pair.
 - **Breaking:** invalid input that 0.1.0 accepted now throws a typed `ConvexError` (codes in
-  `docs/API.md`) instead of storing a bad row or silently returning nothing: `limit: 0` or a
-  non-integer `limit` / `scanLimit` on `searchArtists`, `searchTracks`, `selectEligible`,
-  `importPlaylist`, `importAlbum`, `runRefresh` and `runAutoImport` (`INVALID_LIMIT`); a `count`
+  `docs/API.md`) instead of storing a bad row or silently returning nothing: `limit: 0`, a
+  negative or a non-integer `limit` on `searchArtists`, `searchTracks`, `selectEligible`,
+  `importPlaylist`, `importAlbum`, `runRefresh` and `runAutoImport`, or such a `scanLimit` on
+  `selectEligible` (`INVALID_LIMIT`); a `count`
   that is not a positive integer on `consumeBudget` (`INVALID_COUNT`); a non-finite `ttlMs` on
   `put` (`INVALID_TTL`); a `cadenceMs` of 0 or less, or non-finite, on `addSource` (`INVALID_CADENCE`); and an empty
   `externalId` (`put`, `upsertArtist`, `upsertTrack`), empty `isrc`, empty or whitespace-only artist
@@ -49,12 +50,19 @@ All notable changes to this project are documented here. The format is based on
   in `docs/API.md`; use `importArtist` / `importTrack` / `importPlaylist` / `importAlbum` and
   `fetchArtist` / `fetchTrack` instead. A breaking change in a `0.x` package ships as a minor, so this
   release is `0.2.0`.
+- **Breaking:** `ImportPlaylistInput` and `ImportAlbumInput` no longer have a `withAlbum` field, so
+  code that sets it (even to `undefined`) no longer compiles. Remove `withAlbum` from your
+  `importPlaylist` / `importAlbum` calls. The component's validators never accepted it, so such a
+  call already failed at runtime with an extra-field error. `withAlbum` stays on `ImportTrackInput`.
 - `engines.node` is now `>=20` (was `>=18`): the lowest supported `convex`, 1.45.0, requires
   Node.js 20, so the package never ran on Node.js 18. The `convex` peer range is unchanged
   (`^1.45.0`).
 - Runtime dependencies: `@convex-dev/rate-limiter` ^0.3.2 -> ^0.4.3 and `@convex-dev/action-cache`
   ^0.3.1 -> ^0.3.2. rate-limiter 0.4 adds a nested `batchWorker` child component and a
   `pendingUpdates` table; the next deploy creates them, and the host needs no migration.
+  rate-limiter 0.4.3 also depends on `@convex-dev/batch-worker` and `convex-helpers` ^0.1.127
+  (0.3.2 had no dependencies), and the newest `convex-helpers` declares `convex@^1.49.0`, so
+  installing with `convex` 1.45 to 1.48 can print an unmet-peer warning.
 - Import entry points run their traversal in the same action instead of a nested
   `ctx.runAction` (-1 action invocation per import, and per auto-import / refresh source), and
   name-targeted artist imports search through the adapter directly (-1 more action).
@@ -71,10 +79,7 @@ All notable changes to this project are documented here. The format is based on
 - The README documents the `/test` entry in a consuming app (needs `convex-test` and `vitest`), and
   that Deezer `importAlbum` and `importArtist` with `tracks: "top"` / `"all"` import no tracks,
   because Deezer's album and top-track lists carry no ISRC.
-- Internal: development dependency updates (`convex` 1.51.0, `vitest` 5, `eslint` 10, the `ws`
-  override for GHSA-37g9-w4hg-h9qr, dev-only); CI, the publish workflow and `pnpm test:package`
-  (packs the tarball and type-checks every README example against `convex` 1.45.0) use pinned
-  actions and pnpm; every push to `main` publishes a `canary` build; more behaviour tests.
+- Internal: dependency, CI, packaging-test and test-coverage updates.
 
 ### Fixed
 
@@ -95,10 +100,6 @@ All notable changes to this project are documented here. The format is based on
   returns nothing.
 - `sources.actions.consumeBudget` with a `count` above 60 (the budget's hourly capacity) throws
   `INVALID_COUNT` instead of a plain rate-limiter `Error`.
-- `ImportPlaylistInput` and `ImportAlbumInput` no longer accept `withAlbum`. The component's
-  `importPlaylist` / `importAlbum` validators never accepted it, so a call that set it type-checked
-  but failed at runtime with an extra-field error; such code now fails to compile, so remove
-  `withAlbum` there. `withAlbum` stays on `ImportTrackInput`.
 
 ## [0.1.0] - 2026-09-01
 
