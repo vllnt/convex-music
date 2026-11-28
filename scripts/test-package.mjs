@@ -25,8 +25,10 @@ if (
   metadata === null ||
   !("name" in metadata) ||
   !("version" in metadata) ||
+  !("packageManager" in metadata) ||
   typeof metadata.name !== "string" ||
-  typeof metadata.version !== "string"
+  typeof metadata.version !== "string" ||
+  typeof metadata.packageManager !== "string"
 )
   throw new Error("invalid package metadata");
 const tarball = `${metadata.name.replace("@", "").replace("/", "-")}-${metadata.version}.tgz`;
@@ -53,9 +55,11 @@ const typecheck = (resolution, files) =>
   ]);
 try {
   run("pnpm", ["pack", "--pack-destination", temporary], root);
+  // Pin the repo's pnpm, or Corepack may fetch a pnpm younger than the 7-day release-age gate.
   writeFileSync(
     join(temporary, "package.json"),
     JSON.stringify({
+      packageManager: metadata.packageManager,
       pnpm: { ignoredBuiltDependencies: ["esbuild"] },
       private: true,
       type: "module",
