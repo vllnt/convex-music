@@ -38,8 +38,8 @@ All notable changes to this project are documented here. The format is based on
   ^0.3.1 -> ^0.3.2. rate-limiter 0.4 adds a nested `batchWorker` child component and a
   `pendingUpdates` table; the next deploy creates them, and the host needs no migration.
 - Document how to use the `/test` entry in a consuming app (needs `convex-test` and `vitest`).
-- Every push to `main` that changes the package or its shipped docs publishes a `canary` build;
-  it no longer depends on a repository variable.
+- Every push to `main` publishes a `canary` build; it no longer depends on a repository variable
+  or on which files the push changes.
 - Import entry points run their traversal in the same action instead of a nested
   `ctx.runAction` (-1 action invocation per import, and per auto-import / refresh source), and
   name-targeted artist imports search through the adapter directly (-1 more action).
@@ -56,6 +56,12 @@ All notable changes to this project are documented here. The format is based on
   strictness flags are on, except `exactOptionalPropertyTypes`, which would change the public
   types). The `ws` override moves to ^8.23.0 for
   GHSA-37g9-w4hg-h9qr (dev-only, through the `convex` CLI). The `convex` peer range is unchanged.
+- Internal: CI and the publish workflow set up pnpm through Corepack, so every action in
+  `ci.yml` and `publish.yml` is GitHub's own, and every workflow action outside the shared leak
+  gate is pinned to a commit; a newer push cancels a pull request's CI run, but a `main` run
+  already in progress is never cancelled; `pnpm test:package` installs with the repository's
+  pinned pnpm; there is no update bot, and dependency updates are a manual pass under the 7-day
+  release-age rule.
 
 ### Fixed
 
