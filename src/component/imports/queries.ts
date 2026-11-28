@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { query } from "../_generated/server.js";
+import { assertLimit } from "../guards.js";
 import { importRequestDoc, importStatus } from "../validators.js";
 
 /** Default page size for a request listing. */
@@ -16,10 +17,12 @@ export const getRequest = query({
 export const listRequests = query({
   args: { status: importStatus, limit: v.optional(v.number()) },
   returns: v.array(importRequestDoc),
-  handler: async (ctx, args) =>
-    await ctx.db
+  handler: async (ctx, args) => {
+    assertLimit(args.limit, "limit", 0);
+    return await ctx.db
       .query("importRequests")
       .withIndex("by_status", (q) => q.eq("status", args.status))
       .order("desc")
-      .take(args.limit ?? DEFAULT_LIST_LIMIT),
+      .take(args.limit ?? DEFAULT_LIST_LIMIT);
+  },
 });

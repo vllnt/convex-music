@@ -196,7 +196,7 @@ export const consumeBudget = action({
   },
   returns: v.boolean(),
   handler: async (ctx, args): Promise<boolean> => {
-    assertCount(args.count);
+    assertCount(args.count, AUTO_IMPORT_RATE_PER_HOUR);
     const { ok } = await rateLimiter.limit(ctx, args.budget, {
       count: args.count,
     });

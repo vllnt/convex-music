@@ -167,6 +167,78 @@ test.each([Number.NaN, 0, -1, 1.5])(
   },
 );
 
+test.each([Number.NaN, -1, 1.5])(
+  "list queries and recoverStuckSyncs reject invalid limit %s",
+  async (limit) => {
+    const t = setup();
+    const { sources, imports, sync } = components.music;
+    await expect(
+      t.query((ctx) => ctx.runQuery(sources.queries.listSources, { limit })),
+    ).rejects.toThrow(/INVALID_LIMIT/);
+    await expect(
+      t.query((ctx) =>
+        ctx.runQuery(sources.queries.listSources, { enabledOnly: true, limit }),
+      ),
+    ).rejects.toThrow(/INVALID_LIMIT/);
+    await expect(
+      t.query((ctx) =>
+        ctx.runQuery(imports.queries.listRequests, { status: "queued", limit }),
+      ),
+    ).rejects.toThrow(/INVALID_LIMIT/);
+    await expect(
+      t.query((ctx) =>
+        ctx.runQuery(sync.queries.listStale, { kind: "artist", limit }),
+      ),
+    ).rejects.toThrow(/INVALID_LIMIT/);
+    await expect(
+      t.mutation((ctx) =>
+        ctx.runMutation(sync.mutations.recoverStuckSyncs, { kind: "track", limit }),
+      ),
+    ).rejects.toThrow(/INVALID_LIMIT/);
+  },
+);
+
+test("list queries and recoverStuckSyncs still accept limit 0", async () => {
+  const t = setup();
+  const { sources, imports, sync } = components.music;
+  await t.mutation(api.example.addSource, { kind: "artist", by: "name", value: "A" });
+  await t.mutation(api.example.createImportRequest, {
+    entityType: "artist",
+    requestType: "import",
+    targetMode: "name",
+    providerScope: "any",
+    name: "A",
+  });
+  expect(
+    await t.query((ctx) => ctx.runQuery(sources.queries.listSources, { limit: 0 })),
+  ).toEqual([]);
+  expect(
+    await t.query((ctx) =>
+      ctx.runQuery(imports.queries.listRequests, { status: "queued", limit: 0 }),
+    ),
+  ).toEqual([]);
+  expect(
+    await t.query((ctx) =>
+      ctx.runQuery(sync.queries.listStale, { kind: "track", limit: 0 }),
+    ),
+  ).toEqual([]);
+  expect(
+    await t.mutation((ctx) =>
+      ctx.runMutation(sync.mutations.recoverStuckSyncs, { kind: "artist", limit: 0 }),
+    ),
+  ).toBe(0);
+});
+
+test("consumeBudget rejects a count above the hourly budget", async () => {
+  const t = setup();
+  await expect(
+    t.action(api.example.consumeBudget, { budget: "autoImport", count: 61 }),
+  ).rejects.toThrow(/INVALID_COUNT/);
+  expect(
+    await t.action(api.example.consumeBudget, { budget: "autoImport", count: 60 }),
+  ).toBe(true);
+});
+
 test("the component's playlist and album import validators reject withAlbum", async () => {
   const t = setup();
   const withAlbum = {
