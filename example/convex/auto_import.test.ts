@@ -162,21 +162,30 @@ test("failed imports stay due and are retried without being counted", async () =
 
 test.each([
   ["artist", "isrc"],
+  ["artist", "url"],
+  ["artist", "entityId"],
   ["track", "name"],
+  ["track", "isrc"],
   ["playlist", "url"],
   ["album", "name"],
-] as const)("rejects unsupported %s-by-%s sources", async (kind, by) => {
+] as const)("addSource rejects the unsupported %s-by-%s target", async (kind, by) => {
   const t = setup();
-  await t.mutation(api.example.addSource, {
-    kind,
-    by,
-    value: "unsupported",
-    provider: "spotify",
-  });
-
   await expect(
-    t.action(api.example.runAutoImport, { now: 1000 }),
-  ).rejects.toThrow(`unsupported source target: ${kind} by ${by}`);
+    t.mutation(api.example.addSource, {
+      kind,
+      by,
+      value: "unsupported",
+      provider: "spotify",
+    }),
+  ).rejects.toThrow(
+    new RegExp(`UNSUPPORTED_SOURCE_TARGET.*unsupported source target: ${kind} by ${by}`),
+  );
+  // Nothing was stored, so the sweep never trips over it.
+  expect(await t.query(api.example.listSources, {})).toHaveLength(0);
+  expect(await t.action(api.example.runAutoImport, { now: 1000 })).toEqual({
+    imported: 0,
+    skipped: 0,
+  });
 });
 
 test("runAutoImport respects cadence (isDue)", async () => {
@@ -237,6 +246,7 @@ test("runAutoImport stops when the throughput budget is exhausted", async () => 
 test("runRefresh stops when the refresh budget is exhausted", async () => {
   const t = setup();
   await configure(t);
+  await t.mutation(api.example.setRefreshEnabled, { enabled: true });
   await t.mutation(api.example.upsertArtist, {
     provider: "spotify",
     externalId: "a1",
@@ -254,6 +264,7 @@ test("runRefresh stops when the refresh budget is exhausted", async () => {
 test("runRefresh re-syncs stale artists from their providers", async () => {
   const t = setup();
   await configure(t);
+  await t.mutation(api.example.setRefreshEnabled, { enabled: true });
   await t.mutation(api.example.upsertArtist, {
     provider: "spotify",
     externalId: "a1",
@@ -267,6 +278,7 @@ test("runRefresh re-syncs stale artists from their providers", async () => {
 test("runRefresh re-syncs stale tracks + no-ops when none are stale", async () => {
   const t = setup();
   await configure(t);
+  await t.mutation(api.example.setRefreshEnabled, { enabled: true });
   // nothing stale yet
   expect((await t.action(api.example.runRefresh, { kind: "track" })).refreshed).toBe(0);
   await t.mutation(api.example.upsertTrack, {

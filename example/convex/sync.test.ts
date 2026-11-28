@@ -1,22 +1,40 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api.js";
 import schema from "./schema.js";
 import { register } from "../../src/test.js";
 
 const modules = import.meta.glob("./**/*.ts");
 
-function setup() {
+/** A test mount that opted in to the scheduled refresh. */
+async function setup() {
   const t = convexTest(schema, modules);
   register(t);
+  await t.mutation(api.example.setRefreshEnabled, { enabled: true });
   return t;
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+/** Every provider call fails (404), so a refresh's imports fail. */
+function stubFailingFetch(): void {
+  vi.stubGlobal("fetch", () =>
+    Promise.resolve(new Response("{}", { status: 404 })),
+  );
+}
+
+async function configureSpotify(t: Awaited<ReturnType<typeof setup>>) {
+  await t.mutation(api.example.configure, {
+    provider: "spotify",
+    secrets: { clientId: "id", clientSecret: "secret" },
+  });
 }
 
 const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 
 test("markStale flips past-window synced rows to stale", async () => {
-  const t = setup();
+  const t = await setup();
   await t.mutation(api.example.upsertArtist, {
     provider: "spotify",
     externalId: "a1",
@@ -53,7 +71,7 @@ test("markStale flips past-window synced rows to stale", async () => {
 });
 
 test("fresh rows beyond the batch cannot hide an indexed due row", async () => {
-  const t = setup();
+  const t = await setup();
   for (let index = 0; index < 201; index += 1) {
     await t.mutation(api.example.upsertArtist, {
       provider: "spotify",
@@ -78,7 +96,7 @@ test("fresh rows beyond the batch cannot hide an indexed due row", async () => {
 });
 
 test("markStale handles the track kind", async () => {
-  const t = setup();
+  const t = await setup();
   await t.mutation(api.example.upsertTrack, {
     provider: "spotify",
     externalId: "t1",
@@ -96,7 +114,7 @@ test("markStale handles the track kind", async () => {
 test.each([Number.NaN, 0, -1, 1.5, 501])(
   "markStale rejects invalid limit %s",
   async (limit) => {
-    const t = setup();
+    const t = await setup();
     await expect(
       t.mutation(api.example.markStale, { kind: "artist", limit }),
     ).rejects.toThrow(/INVALID_LIMIT|integer between/);
@@ -104,7 +122,7 @@ test.each([Number.NaN, 0, -1, 1.5, 501])(
 );
 
 test("listStale returns the rows markStale flagged (default limit)", async () => {
-  const t = setup();
+  const t = await setup();
   await t.mutation(api.example.upsertArtist, {
     provider: "spotify",
     externalId: "a1",
@@ -122,7 +140,7 @@ test("listStale returns the rows markStale flagged (default limit)", async () =>
 });
 
 test("listStale handles the track kind", async () => {
-  const t = setup();
+  const t = await setup();
   await t.mutation(api.example.upsertTrack, {
     provider: "spotify",
     externalId: "t1",
@@ -134,15 +152,17 @@ test("listStale handles the track kind", async () => {
 });
 
 test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async () => {
-  const t = setup();
+  const t = await setup();
+  await configureSpotify(t);
+  stubFailingFetch();
   await t.mutation(api.example.upsertArtist, {
     provider: "spotify",
     externalId: "a1",
     value: { name: "X", genres: [] },
   });
   await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
-  // runRefresh leases the row `running`, then the re-import fails (no creds
-  // configured) -> the row is left stuck in `running`.
+  // runRefresh leases the row `running`, then the re-import fails (the provider
+  // answers 404) -> the row is left stuck in `running`.
   await t.action(api.example.runRefresh, { kind: "artist" });
   // within the lease -> not recovered
   expect(
@@ -183,4 +203,147 @@ test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async 
   expect(
     await t.mutation(api.example.recoverStuckSyncs, { kind: "track" }),
   ).toBe(0);
+});
+
+const TOKEN_ROUTE = /accounts\.spotify\.com\/api\/token/;
+
+/** Spotify answers the token call and `GET /v1/artists/<id>`; anything else 404s. */
+function stubSpotifyArtist(id: string): void {
+  vi.stubGlobal("fetch", (url: string | URL): Promise<Response> => {
+    const target = String(url);
+    const body = TOKEN_ROUTE.test(target)
+      ? { access_token: "tok", token_type: "Bearer", expires_in: 3600 }
+      : target.endsWith(`/v1/artists/${id}`)
+        ? { id, name: `Artist ${id}`, genres: [] }
+        : undefined;
+    return Promise.resolve(
+      new Response(JSON.stringify(body ?? {}), {
+        status: body === undefined ? 404 : 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  });
+}
+
+test("scheduled refresh is off until the host opts in with setRefreshEnabled", async () => {
+  const t = convexTest(schema, modules);
+  register(t);
+  await configureSpotify(t);
+  stubSpotifyArtist("a1");
+  const id = await t.mutation(api.example.upsertArtist, {
+    provider: "spotify",
+    externalId: "a1",
+    value: { name: "Daft Punk", genres: [] },
+  });
+
+  // Default (never opted in): the mark-stale cron flags nothing.
+  expect(
+    await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS }),
+  ).toBe(0);
+  expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(0);
+
+  await t.mutation(api.example.setRefreshEnabled, { enabled: true });
+  expect(
+    await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS }),
+  ).toBe(1);
+
+  // Opted out again: the refresh cron leaves the stale row alone.
+  await t.mutation(api.example.setRefreshEnabled, { enabled: false });
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
+  expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(1);
+
+  await t.mutation(api.example.setRefreshEnabled, { enabled: true });
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 1 });
+  expect((await t.query(api.example.getArtist, { id }))?.syncStatus).toBe("synced");
+});
+
+test("a stale row whose only provider is unconfigured fails once instead of retrying forever", async () => {
+  const t = await setup();
+  stubFailingFetch();
+  const id = await t.mutation(api.example.upsertArtist, {
+    provider: "spotify",
+    externalId: "a1",
+    value: { name: "Daft Punk", genres: [] },
+  });
+  await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
+
+  // No spotify credentials: the row is not claimed and no import is attempted.
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
+  const failed = await t.query(api.example.getArtist, { id });
+  expect(failed?.syncStatus).toBe("failed");
+  expect(failed?.lastSyncError).toMatch(/no configured provider to refresh from \[spotify\]/);
+  expect(await t.query(api.example.listImportRequests, { status: "failed" })).toHaveLength(0);
+
+  // The recovery watchdog and later sweeps leave it alone: no retry loop.
+  expect(
+    await t.mutation(api.example.recoverStuckSyncs, {
+      kind: "artist",
+      now: Date.now() + 3_600_000,
+    }),
+  ).toBe(0);
+  expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(0);
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
+
+  // Configure + re-import brings it back to `synced` and clears the error.
+  await configureSpotify(t);
+  stubSpotifyArtist("a1");
+  await t.action(api.example.importArtist, {
+    provider: "spotify",
+    targetMode: "providerId",
+    providerId: "a1",
+  });
+  const synced = await t.query(api.example.getArtist, { id });
+  expect(synced?.syncStatus).toBe("synced");
+  expect(synced?.lastSyncError).toBeUndefined();
+});
+
+test("an unconfigured track fails the same way", async () => {
+  const t = await setup();
+  const id = await t.mutation(api.example.upsertTrack, {
+    provider: "spotify",
+    externalId: "t1",
+    value: { title: "One More Time", artists: [], isrc: "GBDUW0000059", genres: [] },
+  });
+  await t.mutation(api.example.markStale, { kind: "track", now: Date.now() + YEAR_MS });
+  expect(await t.action(api.example.runRefresh, { kind: "track" })).toEqual({ refreshed: 0 });
+  expect((await t.query(api.example.getTrack, { id }))?.syncStatus).toBe("failed");
+});
+
+test("refresh only calls the row's callable providers", async () => {
+  const t = await setup();
+  stubFailingFetch();
+  // One artist row with spotify (unconfigured) + musicbrainz (no credentials needed).
+  await t.mutation(api.example.upsertArtist, {
+    provider: "spotify",
+    externalId: "sp1",
+    value: { name: "Justice", genres: [] },
+  });
+  await t.mutation(api.example.upsertArtist, {
+    provider: "musicbrainz",
+    externalId: "mb1",
+    value: { name: "Justice", genres: [] },
+  });
+  await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
+
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 1 });
+  const requests = await t.query(api.example.listImportRequests, { status: "failed" });
+  expect(requests.map((request) => request.provider)).toEqual([
+    "musicbrainz",
+  ]);
+});
+
+test("one claim marks at most 25 unrefreshable rows; the next sweep continues", async () => {
+  const t = await setup();
+  for (let index = 0; index < 26; index += 1) {
+    await t.mutation(api.example.upsertArtist, {
+      provider: "spotify",
+      externalId: `sp-${index}`,
+      value: { name: `Artist ${index}`, genres: [] },
+    });
+  }
+  await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
+  expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(1);
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
+  expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(0);
 });

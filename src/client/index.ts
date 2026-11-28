@@ -274,6 +274,12 @@ export interface MusicComponent {
         { provider: Provider; secrets: Record<string, string> },
         null
       >;
+      setRefreshEnabled: FunctionReference<
+        "mutation",
+        "internal",
+        { enabled: boolean },
+        null
+      >;
     };
   };
   imports: {
@@ -530,6 +536,17 @@ export class Music {
     return ctx.runMutation(this.component.config.mutations.configure, {
       provider,
       secrets,
+    });
+  }
+
+  /**
+   * Opt in to (or out of) the scheduled freshness refresh. Off by default: until
+   * this is called with `true`, the component's mark-stale and refresh crons do
+   * nothing, so catalog rows are never re-synced from providers on a schedule.
+   */
+  setRefreshEnabled(ctx: RunMutationCtx, enabled: boolean): Promise<null> {
+    return ctx.runMutation(this.component.config.mutations.setRefreshEnabled, {
+      enabled,
     });
   }
 

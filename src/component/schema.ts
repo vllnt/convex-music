@@ -9,6 +9,7 @@ import {
   importRequestFields,
   playlistFields,
   providerConfigFields,
+  settingsFields,
   sourceFields,
   trackClaimFields,
   trackFields,
@@ -78,6 +79,8 @@ export default defineSchema({
   providerConfig: defineTable(providerConfigFields).index("by_provider", [
     "provider",
   ]),
+
+  settings: defineTable(settingsFields),
 
   importRequests: defineTable(importRequestFields)
     .index("by_status", ["status", "requestedAt"])

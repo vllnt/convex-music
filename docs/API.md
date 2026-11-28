@@ -274,6 +274,22 @@ a fresh token. Spotify reads
 and `privateKeyPem`. Deezer, MusicBrainz and Wikidata need no credentials. Keys
 are only checked when a token is needed.
 
+### `setRefreshEnabled`
+
+```ts
+setRefreshEnabled(ctx, enabled: boolean): Promise<null>
+```
+
+Turns the scheduled freshness refresh on or off, stored in the component's
+`settings` table. It is off on a new mount: the `markStale` and `runRefresh`
+crons run but return `0` without reading or writing catalog rows. Call it once
+with `true` (for example next to `configure` in a setup mutation) to have stale
+artist and track rows imported again from their providers. A refresh overwrites
+the fields it imports, including values written with `upsertArtist` /
+`upsertTrack`. Calling `sync.mutations.markStale` or
+`sources.actions.runRefresh` directly is also a no-op while it is off.
+Registered sources (`addSource`) do not need it.
+
 ### `importArtist`
 
 ```ts
@@ -594,7 +610,12 @@ match the provider's playlist order), `membershipComplete?`,
 
 Sync fields on every catalog row: `syncStatus?` (`pending`, `running`,
 `synced`, `failed`, `stale`), `syncRetryCount?`, `lastSyncError?`,
-`nextSyncAt`, `lastSyncedAt?`. Repair fields: `repairStatus?` (`clean`,
+`nextSyncAt`, `lastSyncedAt?`. The refresh sweep sets an artist or track to
+`failed` with `lastSyncError` when none of its providers can be called (each
+needs credentials `configure` never stored); a later successful import or
+upsert sets it back to `synced` and clears `lastSyncError`. The refresh opt-in
+lives in the component's one-row `settings` table (`refreshEnabled: boolean`);
+no row means off. Repair fields: `repairStatus?` (`clean`,
 `needs_repair`, `repairing`, `failed_repair`), `repairAttempts?`,
 `repairError?`, `lastRepairAt?`, `repairStartedAt?`. Ids are plain strings on
 the host.
@@ -739,7 +760,7 @@ Call these from your own host functions with `ctx.runQuery`,
 | `sources.mutations.setSourceEnabled` | mutation | `{ sourceId, enabled }`                                            | `null`                                          |
 | `sources.queries.listSources`       | query    | `{ enabledOnly?, limit? }` (default 100)                            | Source rows                                     |
 | `sources.actions.runAutoImport`     | action   | `{ limit?, now? }` (default 10)                                     | `{ imported, skipped }`                         |
-| `sources.actions.runRefresh`        | action   | `{ kind, limit? }` (default 10)                                     | `{ refreshed }`                                 |
+| `sources.actions.runRefresh`        | action   | `{ kind, limit? }` (default 10)                                     | `{ refreshed }` (`0` until `setRefreshEnabled(true)`) |
 | `sources.actions.consumeBudget`     | action   | `{ budget: "autoImport" \| "refresh", count }`                      | `boolean` (whether the budget allowed it)       |
 | `imports.queries.getRequest`        | query    | `{ requestId }`                                                     | Import request or `null`                        |
 | `imports.queries.listRequests`      | query    | `{ status, limit? }` (default 50, newest first)                     | Import requests                                 |
@@ -747,14 +768,15 @@ Call these from your own host functions with `ctx.runQuery`,
 | `imports.mutations.recoverAbandoned` | mutation | `{ status, before?, batch? }` (batch 1..500, default 100)          | Number marked `stale`                           |
 | `imports.mutations.pruneTerminal`   | mutation | `{ status, before?, batch? }` (batch 1..500, default 100)           | Number deleted                                  |
 | `sync.queries.listStale`            | query    | `{ kind, limit? }` (default 100)                                    | Stale artist or track rows                      |
-| `sync.mutations.markStale`          | mutation | `{ kind, limit?, now? }` (limit 1..500, default 200)                | Number marked `stale`                           |
+| `sync.mutations.markStale`          | mutation | `{ kind, limit?, now? }` (limit 1..500, default 200)                | Number marked `stale` (`0` until `setRefreshEnabled(true)`) |
 | `sync.mutations.recoverStuckSyncs`  | mutation | `{ kind, leaseMs?, now?, limit? }` (lease 10 min, limit 200)        | Number moved from `running` back to `stale`     |
 
 `addSource` `kind` is `"artist" | "track" | "playlist" | "album"` and `by` is
 `"name" | "url" | "isrc" | "providerId" | "entityId"`, but the auto-import
 sweep only imports artists by `name` or `providerId` and tracks, playlists and
-albums by `providerId`. Any other pair makes the sweep throw
-`unsupported source target` at that source. A source is due when it was never
+albums by `providerId`. `addSource` rejects any other pair with the
+`UNSUPPORTED_SOURCE_TARGET` `ConvexError`; a source with another pair stored by
+an earlier version is skipped like a source without `provider`. A source is due when it was never
 imported, or when `cadenceMs` has passed since its last import. A source is
 marked imported only when its import completes, so a failing source is retried
 every hour; without `cadenceMs` it stops after the first successful import.
@@ -777,6 +799,11 @@ Every mount runs these crons:
 | 6 hours  | `runRefresh` for artists and for tracks (10 rows each)                                            |
 | 24 hours | `markStale` for artists and for tracks; `pruneTerminal` for each final import status (30 days)    |
 
+The `markStale` and `runRefresh` jobs do nothing until the host calls
+[`setRefreshEnabled`](#setrefreshenabled) with `true`. Once on, a refresh calls
+only the providers on a row that need no credentials or were set up with
+`configure`; a row with none of them is marked `failed` and not picked again.
+
 An artist or track row becomes stale after its freshness window: 7 days when
 `popularity` is 70 or more, 30 days when 40 or more, otherwise 90 days. This
 freshness refresh covers only artists and tracks; albums and playlists update
@@ -795,6 +822,7 @@ Invalid input throws a `ConvexError` whose `data` is `{ code, message }`.
 | `INVALID_LIMIT`     | `searchArtists`, `searchTracks`, `selectEligible`, `importPlaylist`, `importAlbum`, `runRefresh`, `runAutoImport` (positive integer); `markStale` (1..500) |
 | `INVALID_COUNT`     | `sources.actions.consumeBudget`: `count` not a positive integer                                                                                     |
 | `INVALID_CADENCE`   | `sources.mutations.addSource`: `cadenceMs` not a positive finite number                                                                             |
+| `UNSUPPORTED_SOURCE_TARGET` | `sources.mutations.addSource`: a `kind` / `by` pair the auto-import sweep cannot import; `data` also has `kind` and `by`                     |
 | `INVALID_BATCH`     | `imports.mutations.recoverAbandoned`, `imports.mutations.pruneTerminal`: `batch` outside 1..500                                                    |
 | `IMPORT_LEASE_LOST` | Internal `imports.mutations.heartbeat` only; the host never sees it. Happens when the request left `running` mid-import, for example after a host call to `recoverAbandoned` with a later `before`; the import then throws the plain `Error` `Invalid import transition: stale -> failed` (an internal `stale -> completed` error from `markCompleted` is caught first and replaced by it) |
 

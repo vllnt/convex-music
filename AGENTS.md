@@ -42,18 +42,18 @@ src/
 ├── react/
 │   └── index.ts           # optional ./react hooks (useArtist / useSearch* / ...)
 └── component/
-    ├── schema.ts          # cacheEntries + catalog (artists/tracks/playlists/albums) + *Providers + trackClaims + providerConfig + importRequests + sources
+    ├── schema.ts          # cacheEntries + catalog (artists/tracks/playlists/albums) + *Providers + trackClaims + providerConfig + settings + importRequests + sources
     ├── validators.ts      # provider/entity validators, *Value, *Fields, *Doc
     ├── convex.config.ts   # defineComponent("music"); mounts action-cache + rate-limiter
     ├── mutations.ts / queries.ts   # raw cache: put / get / getByIsrc / invalidate / pruneExpired / stats
     ├── actions.ts         # read-through fetch (fetch / search / resolveByIsrc)
-    ├── crons.ts           # prune + mark-stale + auto-import/refresh + stuck-sync recovery sweeps
+    ├── crons.ts           # prune + auto-import + stuck-sync recovery; mark-stale/refresh gated by the settings opt-in
     ├── catalog/           # mutations/queries + merge / field_source_policy / browse_order
     ├── providers/         # fetch + registry + per-provider adapters (spotify/apple/deezer/musicbrainz/wikidata)
     ├── imports/           # actions/mutations/queries + state + dedupe (import control-plane)
     ├── sync/              # lifecycle + mutations/queries (freshness)
     ├── sources/           # actions/mutations/queries (the sources registry)
-    └── config/            # mutations/queries (provider credentials)
+    └── config/            # mutations/queries (provider credentials + refresh opt-in)
 ```
 
 ## Ownership boundary
@@ -164,7 +164,8 @@ src/
   reclaims storage and is idempotent (bounded to expired rows), safe on a schedule.
 - **Scope.** Built: the raw cache core, the durable catalog (`catalog-store`), provider adapters
   (Apple V8 ES256 signer, Spotify, Deezer, MusicBrainz, Wikidata), read-through fetch, the
-  `import-engine`, `sync-lifecycle`, and auto-import. Still planned: artist-image auto-sync and
+  `import-engine`, `sync-lifecycle`, and auto-import (source import opted into by `addSource`;
+  scheduled refresh opted into by `setRefreshEnabled`, off by default). Still planned: artist-image auto-sync and
   multi-catalog (`catalog-store.6`) — see `ROADMAP.md`. Agents MUST NOT implement planned surface without an explicit
   instruction.
 
@@ -172,7 +173,7 @@ src/
 
 - Mutations in `mutations.ts`, queries in `queries.ts` (enforced by `@vllnt/eslint-config/convex`).
 - Explicit `args` + `returns` on every Convex function.
-- Sandboxed tables only (`cacheEntries` raw cache + the durable `artists`/`tracks`/`playlists`/`albums` catalog + `*Providers` reverse-index junctions + `trackClaims`) — the component never reads host or sibling tables.
+- Sandboxed tables only (`cacheEntries` raw cache + the durable `artists`/`tracks`/`playlists`/`albums` catalog + `*Providers` reverse-index junctions + `trackClaims` + `providerConfig` / `settings` / `importRequests` / `sources`) — the component never reads host or sibling tables.
 - No bare `v.any()` — host data is typed via the `*Value` validators.
 - 100% test coverage is BLOCKING (`vitest.config.mts` thresholds).
 - Runtime deps: only official `@convex-dev/*` + `@vllnt/*` — compose, never hand-roll. Mounted child
@@ -209,6 +210,14 @@ src/
   a `@convex-dev/rate-limiter` token bucket per `(catalog, kind)`, decoupled from cron frequency,
   separate budgets for import vs refresh — all distinct from the provider-API 429/529 rate.
   `sync-lifecycle` is the mechanism; this is the policy. See `ROADMAP.md` › `auto-import`.
+  How the opt-in works today: **import** is opted into by registering a source (`addSource`, which
+  rejects any `kind`/`by` pair the sweep cannot import — `SOURCE_TARGETS` in `sources/mutations.ts`
+  is the one list, and the sweep's importer table is keyed by it). **Refresh** is opted into with
+  `music.setRefreshEnabled(ctx, true)`, stored in the sandboxed one-row `settings` table; until then
+  the always-registered `mark-stale` / `refresh` crons are no-ops (`markStale` and `runRefresh`
+  return `0`). The refresh calls only a stale row's callable providers (no credentials needed, or
+  `configure()`d); a row with none is marked `failed` + `lastSyncError` (terminal for the sweep —
+  re-import after configuring), so a missing configuration never retries forever.
 
 ## Docs sync
 

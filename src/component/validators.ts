@@ -280,6 +280,14 @@ export const providerConfigFields = {
   revision: v.optional(v.number()),
 };
 
+/**
+ * Columns of the singleton component-settings row. `refreshEnabled` gates the
+ * scheduled freshness refresh (mark-stale + refresh sweeps); absent row = off.
+ */
+export const settingsFields = {
+  refreshEnabled: v.boolean(),
+};
+
 
 /** What an import targets. */
 export const importEntityType = v.union(

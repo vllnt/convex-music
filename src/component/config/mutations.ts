@@ -32,3 +32,24 @@ export const configure = mutation({
     return null;
   },
 });
+
+/**
+ * Opt in to (or out of) the scheduled freshness refresh. Off by default: until
+ * the host calls this with `true`, the mark-stale and refresh sweeps are no-ops,
+ * so catalog rows are never re-synced from providers behind the host's back.
+ */
+export const setRefreshEnabled = mutation({
+  args: { enabled: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const existing = await ctx.db.query("settings").first();
+    if (existing === null) {
+      await ctx.db.insert("settings", { refreshEnabled: args.enabled });
+    } else {
+      await ctx.db.patch("settings", existing._id, {
+        refreshEnabled: args.enabled,
+      });
+    }
+    return null;
+  },
+});
