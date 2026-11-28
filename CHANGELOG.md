@@ -38,8 +38,8 @@ All notable changes to this project are documented here. The format is based on
   ^0.3.1 -> ^0.3.2. rate-limiter 0.4 adds a nested `batchWorker` child component and a
   `pendingUpdates` table; the next deploy creates them, and the host needs no migration.
 - Document how to use the `/test` entry in a consuming app (needs `convex-test` and `vitest`).
-- Every push to `main` that changes the package or its shipped docs publishes a `canary` build;
-  it no longer depends on a repository variable.
+- Every push to `main` publishes a `canary` build; it no longer depends on a repository variable
+  or on which files the push changes.
 - Import entry points run their traversal in the same action instead of a nested
   `ctx.runAction` (-1 action invocation per import, and per auto-import / refresh source), and
   name-targeted artist imports search through the adapter directly (-1 more action).
