@@ -111,6 +111,9 @@ test.each([Number.NaN, 0, -1, 1.5, 501])(
         batch,
       }),
     ).rejects.toThrow(/INVALID_BATCH|integer between/);
+    await expect(
+      t.mutation(api.example.pruneTerminalImports, { status: "failed", batch }),
+    ).rejects.toThrow(/INVALID_BATCH/);
   },
 );
 

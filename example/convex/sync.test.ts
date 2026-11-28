@@ -257,6 +257,49 @@ test("scheduled refresh is off until the host opts in with setRefreshEnabled", a
   expect((await t.query(api.example.getArtist, { id }))?.syncStatus).toBe("synced");
 });
 
+test("a host-written row keeps its values and calls no provider while refresh is off", async () => {
+  const t = convexTest(schema, modules);
+  register(t);
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", (url: string | URL): Promise<Response> => {
+    calls.push(String(url));
+    return Promise.resolve(
+      new Response(JSON.stringify({ id: 27, name: "Provider Name" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  });
+  const id = await t.mutation(api.example.upsertArtist, {
+    provider: "deezer",
+    externalId: "27",
+    value: { name: "Host Curated Name", genres: ["host"] },
+  });
+  const future = Date.now() + YEAR_MS;
+
+  // Off on a new mount: every refresh entry point is a no-op, even for due rows.
+  expect(await t.mutation(api.example.markStale, { kind: "artist", now: future })).toBe(0);
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
+
+  // Stale rows that exist while refresh is off are left alone too.
+  await t.mutation(api.example.setRefreshEnabled, { enabled: true });
+  expect(await t.mutation(api.example.markStale, { kind: "artist", now: future })).toBe(1);
+  await t.mutation(api.example.setRefreshEnabled, { enabled: false });
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 0 });
+  const kept = await t.query(api.example.getArtist, { id });
+  expect(kept?.name).toBe("Host Curated Name");
+  expect(kept?.syncStatus).toBe("stale");
+  expect(calls).toEqual([]);
+
+  // Once on, the refresh re-imports and overwrites the host value, as documented.
+  await t.mutation(api.example.setRefreshEnabled, { enabled: true });
+  expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 1 });
+  const refreshed = await t.query(api.example.getArtist, { id });
+  expect(refreshed?.name).toBe("Provider Name");
+  expect(refreshed?.syncStatus).toBe("synced");
+  expect(calls).toHaveLength(1);
+});
+
 test("a stale row whose only provider is unconfigured fails once instead of retrying forever", async () => {
   const t = await setup();
   stubFailingFetch();
