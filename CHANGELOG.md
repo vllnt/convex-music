@@ -56,6 +56,11 @@ All notable changes to this project are documented here. The format is based on
   strictness flags are on, except `exactOptionalPropertyTypes`, which would change the public
   types). The `ws` override moves to ^8.23.0 for
   GHSA-37g9-w4hg-h9qr (dev-only, through the `convex` CLI). The `convex` peer range is unchanged.
+- Internal: CI and the publish workflow set up pnpm through Corepack, so every action in
+  `ci.yml` and `publish.yml` is GitHub's own, and every workflow action outside the shared leak
+  gate is pinned to a commit; a newer push cancels a pull request's CI run but never a `main`
+  run; `pnpm test:package` installs with the repository's pinned pnpm; there is no update bot, and
+  dependency updates are a manual pass under the 7-day release-age rule.
 
 ### Fixed
 
