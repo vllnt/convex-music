@@ -305,7 +305,9 @@ top and album track lists have none, so a Deezer artist import stores no tracks.
 Spotify apps in Development Mode have no top-tracks endpoint, so `"top"` stores
 no tracks there; use `"all"`. `withTracks: true`
 means `"top"` when `tracks` is unset. A failure while importing tracks still
-completes the import; the error is appended to the request's `resultSummary`.
+completes the import; the error is appended to the request's `resultSummary`
+(`, tracks partial: <error>`). When only the ISRC lookup fails, the tracks that
+already had an ISRC are still stored.
 
 ### `importTrack`
 

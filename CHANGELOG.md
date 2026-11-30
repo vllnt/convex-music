@@ -30,6 +30,11 @@ All notable changes to this project are documented here. The format is based on
   out by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries); the refresh only claims stale rows
   that are due, so it is not tried again before then. `markStale` with a future `now` makes the rows
   it marks due at once, so they are still refreshed by the next sweep.
+- `importArtist` with `tracks: "top"` or `"all"`: when the ISRC lookup for tracks that have none
+  fails (for example a Spotify `5xx` after retries), the tracks that already have an ISRC are still
+  stored, as in 0.2.0, and the lookup error is reported as `tracks partial: <error>` in the
+  request's `resultSummary`. Before this fix the artist got 0 tracks. Album and playlist imports
+  still fail as a whole on that error, as before.
 - Deezer: an unknown or removed id (Deezer answers HTTP 200 with its `800` "no data" error, not
   a 404) now throws `deezer: <kind> "<id>" not found` from `getArtist`, `getTrack`, `getAlbum` and
   `getPlaylist`, so a refresh marks the row `failed` instead of retrying it every day. An artist's

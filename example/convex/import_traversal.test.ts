@@ -141,15 +141,10 @@ test("importArtist withTracks promotes the artist's ISRC-bearing top tracks", as
             artists: [{ id: "a1", name: "Justice" }],
             external_ids: { isrc: "FR1234567890" },
           },
-          // a market-edge track with no ISRC is looked up, then skipped when it
-          // still has none (can't be unified)
+          // a market-edge track with no ISRC is skipped (can't be unified)
           { id: "t2", name: "No ISRC", artists: [{ id: "a1", name: "Justice" }] },
         ],
       },
-    },
-    {
-      match: /\/v1\/tracks\?.*ids=t2/,
-      body: { tracks: [{ id: "t2", name: "No ISRC", artists: [{ id: "a1", name: "Justice" }] }] },
     },
   ]);
   const result = await t.action(api.example.importArtist, {
@@ -169,6 +164,46 @@ test("importArtist withTracks promotes the artist's ISRC-bearing top tracks", as
   });
   assert(track);
   expect(track.title).toBe("Genesis");
+});
+
+test("importArtist tracks:'all' still stores ISRC tracks when the ISRC lookup fails (tracks partial)", async () => {
+  const t = setup();
+  await configure(t);
+  stubFetch([
+    TOKEN,
+    { match: /\/v1\/artists\/a1\/albums/, body: { items: [{ id: "al1", name: "Discovery" }], total: 1 } },
+    {
+      match: /\/v1\/albums\/al1/,
+      body: {
+        id: "al1",
+        name: "Discovery",
+        artists: [{ id: "a1", name: "Daft Punk" }],
+        tracks: {
+          items: [
+            { id: "t1", name: "One More Time", artists: [{ id: "a1", name: "Daft Punk" }], external_ids: { isrc: "GBDUW0000001" } },
+            { id: "t2", name: "No ISRC", artists: [{ id: "a1", name: "Daft Punk" }] },
+          ],
+          total: 2,
+        },
+      },
+    },
+    // The ISRC lookup for t2 fails with a non-retryable error.
+    { match: /\/v1\/tracks\?.*ids=t2/, status: 400, body: { error: { status: 400 } } },
+    ARTIST,
+  ]);
+  const result = await t.action(api.example.importArtist, {
+    provider: "spotify",
+    targetMode: "providerId",
+    providerId: "a1",
+    tracks: "all",
+  });
+  expect(result.status).toBe("completed");
+  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  assert(request?.resolvedArtistId);
+  expect(request.resultSummary).toContain("+1 tracks, tracks partial: ProviderHttpError: spotify API error 400");
+  const track = await t.query(api.example.getTrackByIsrc, { isrc: "GBDUW0000001" });
+  assert(track);
+  expect(track.artistIds[0]).toBe(request.resolvedArtistId);
 });
 
 test("withTracks tolerates a tracks-step failure: artist completes, tracks partial", async () => {
@@ -688,6 +723,28 @@ test("importAlbum looks tracks up one by one when the batch endpoint answers 403
   expect(result.status).toBe("completed");
   const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
   expect(request?.resultSummary).toContain("1 tracks");
+});
+
+test("importAlbum still fails as a whole when the ISRC lookup fails", async () => {
+  const t = setup();
+  await configure(t);
+  stubFetch([
+    TOKEN,
+    {
+      match: /\/v1\/albums\/al1/,
+      body: {
+        id: "al1",
+        name: "Discovery",
+        artists: [{ id: "a1", name: "Daft Punk" }],
+        tracks: { items: [{ id: "t2", name: "Aerodynamic", artists: [{ id: "a1", name: "Daft Punk" }] }], total: 1 },
+      },
+    },
+    { match: /\/v1\/tracks\?.*ids=/, status: 400, body: { error: { status: 400 } } },
+  ]);
+  const result = await t.action(api.example.importAlbum, { provider: "spotify", providerId: "al1" });
+  expect(result.status).toBe("failed");
+  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  expect(request?.errorSummary).toContain("spotify API error 400");
 });
 
 test("importAlbum with no providerId fails", async () => {
