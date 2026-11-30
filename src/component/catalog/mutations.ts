@@ -118,6 +118,59 @@ async function linkTrackProvider(
   }
 }
 
+const upsertArtistArgs = {
+  provider,
+  externalId: v.string(),
+  value: artistValue,
+};
+
+async function upsertArtistRecord(
+  ctx: MutationCtx,
+  args: ObjectType<typeof upsertArtistArgs>,
+): Promise<Id<"artists">> {
+  assertNonEmpty(args.externalId, "externalId");
+  assertNonEmpty(args.value.name.trim(), "name");
+  const now = Date.now();
+  const nameKey = nameKeyOf(args.value.name);
+  const byProviderId = await findArtistByProvider(
+    ctx,
+    args.provider,
+    args.externalId,
+  );
+  const existing = byProviderId
+    ? await ctx.db.get("artists", byProviderId)
+    : await ctx.db
+        .query("artists")
+        .withIndex("by_name_key", (q) => q.eq("nameKey", nameKey))
+        .first();
+  const merged = mergeArtist(
+    existing ? artistMergeState(existing) : null,
+    args.provider,
+    args.externalId,
+    args.value,
+  );
+  const fields = {
+    name: args.value.name,
+    nameKey,
+    ...merged,
+    updatedAt: now,
+    syncStatus: "synced" as const,
+    lastSyncedAt: now,
+    lastSyncError: undefined,
+    syncRetryCount: undefined,
+    nextSyncAt: now + stalenessWindowMs(merged.popularity),
+  };
+  let artistId: Id<"artists">;
+  if (existing) {
+    await ctx.db.patch("artists", existing._id, fields);
+    artistId = existing._id;
+  } else {
+    artistId = await ctx.db.insert("artists", fields);
+  }
+  await linkArtistProvider(ctx, artistId, args.provider, args.externalId);
+  return artistId;
+}
+
 /**
  * Upsert one provider's artist into the unified catalog. Identity resolves by the
  * existing provider link first, else by case-normalized name (`nameKey`). Merged
@@ -129,49 +182,57 @@ async function linkTrackProvider(
  * hardening; until then keep one provider authoritative per artist where exact.
  */
 export const upsertArtist = mutation({
-  args: { provider, externalId: v.string(), value: artistValue },
+  args: upsertArtistArgs,
+  returns: v.id("artists"),
+  handler: upsertArtistRecord,
+});
+
+/**
+ * Resolve an artist credited on a track, album or playlist to its catalog row
+ * without overwriting it. A provider id already linked returns its row
+ * unchanged. Otherwise a row with the same name gets this provider's entry and
+ * link only if it has none for this provider; with no such row, a new one is
+ * created (as `upsertArtist` would). Existing provider entries (image, url,
+ * popularity, genres) and sync fields are never touched: a credit carries only
+ * a name, so it must not replace what a full artist import stored.
+ */
+export const linkCreditedArtist = internalMutation({
+  args: { provider, externalId: v.string(), name: v.string() },
   returns: v.id("artists"),
   handler: async (ctx, args): Promise<Id<"artists">> => {
-    assertNonEmpty(args.externalId, "externalId");
-    assertNonEmpty(args.value.name.trim(), "name");
-    const now = Date.now();
-    const nameKey = nameKeyOf(args.value.name);
-    const byProviderId = await findArtistByProvider(
+    const linked = await findArtistByProvider(
       ctx,
       args.provider,
       args.externalId,
     );
-    const existing = byProviderId
-      ? await ctx.db.get("artists", byProviderId)
-      : await ctx.db
-          .query("artists")
-          .withIndex("by_name_key", (q) => q.eq("nameKey", nameKey))
-          .first();
-    const merged = mergeArtist(
-      existing ? artistMergeState(existing) : null,
-      args.provider,
-      args.externalId,
-      args.value,
-    );
-    const fields = {
-      name: args.value.name,
-      nameKey,
-      ...merged,
-      updatedAt: now,
-      syncStatus: "synced" as const,
-      lastSyncedAt: now,
-      lastSyncError: undefined,
-      nextSyncAt: now + stalenessWindowMs(merged.popularity),
-    };
-    let artistId: Id<"artists">;
-    if (existing) {
-      await ctx.db.patch("artists", existing._id, fields);
-      artistId = existing._id;
-    } else {
-      artistId = await ctx.db.insert("artists", fields);
+    if (linked !== null) return linked;
+    const existing = await ctx.db
+      .query("artists")
+      .withIndex("by_name_key", (q) => q.eq("nameKey", nameKeyOf(args.name)))
+      .first();
+    if (existing === null) {
+      return await upsertArtistRecord(ctx, {
+        provider: args.provider,
+        externalId: args.externalId,
+        value: { name: args.name, genres: [] },
+      });
     }
-    await linkArtistProvider(ctx, artistId, args.provider, args.externalId);
-    return artistId;
+    if (!existing.providers.some((entry) => entry.provider === args.provider)) {
+      await ctx.db.patch("artists", existing._id, {
+        providers: [
+          ...existing.providers,
+          { provider: args.provider, providerId: args.externalId, genres: [] },
+        ],
+        updatedAt: Date.now(),
+      });
+      await linkArtistProvider(
+        ctx,
+        existing._id,
+        args.provider,
+        args.externalId,
+      );
+    }
+    return existing._id;
   },
 });
 
@@ -236,6 +297,7 @@ async function upsertTrackRecord(
     syncStatus: "synced" as const,
     lastSyncedAt: now,
     lastSyncError: undefined,
+    syncRetryCount: undefined,
     nextSyncAt: now + stalenessWindowMs(merged.popularity),
   };
   let trackId: Id<"tracks">;

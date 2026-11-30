@@ -314,8 +314,8 @@ Concrete constants to **adopt as config defaults** (don't re-derive; all configu
 | Provider limits | Spotify batch `/tracks` 50 · album page 50 · search 10 · ISRC search 5 · `MAX_ALBUMS_PER_ARTIST` 30 · concurrency 5 |
 | Market | `US`/`us` → **must become locale config**, not hardcoded |
 
-## release — `planned`
+## release — `in-progress`
 
-- `release.1` `planned` — make repo public when audit-clean + CI-green (currently private).
+- `release.1` `done` — the repo is public.
 - `release.2` `planned` — add the README Components index row in the hub.
-- `release.3` `planned` — first stable release (lift the canary-only `0.1.0` hold) once a consumer is live.
+- `release.3` `done` — stable releases are on npm (`0.2.0` is `latest`).

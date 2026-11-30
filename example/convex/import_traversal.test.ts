@@ -16,6 +16,7 @@ function setup() {
 interface Route {
   match: RegExp;
   body: unknown;
+  status?: number;
 }
 
 function stubFetch(routes: Route[]): void {
@@ -24,7 +25,7 @@ function stubFetch(routes: Route[]): void {
     const route = routes.find((r) => r.match.test(target));
     return Promise.resolve(
       new Response(JSON.stringify(route?.body ?? {}), {
-        status: route === undefined ? 404 : 200,
+        status: route === undefined ? 404 : (route.status ?? 200),
         headers: { "content-type": "application/json" },
       }),
     );
@@ -140,10 +141,15 @@ test("importArtist withTracks promotes the artist's ISRC-bearing top tracks", as
             artists: [{ id: "a1", name: "Justice" }],
             external_ids: { isrc: "FR1234567890" },
           },
-          // a market-edge track with no ISRC is skipped (can't be unified)
+          // a market-edge track with no ISRC is looked up, then skipped when it
+          // still has none (can't be unified)
           { id: "t2", name: "No ISRC", artists: [{ id: "a1", name: "Justice" }] },
         ],
       },
+    },
+    {
+      match: /\/v1\/tracks\?.*ids=t2/,
+      body: { tracks: [{ id: "t2", name: "No ISRC", artists: [{ id: "a1", name: "Justice" }] }] },
     },
   ]);
   const result = await t.action(api.example.importArtist, {
@@ -226,6 +232,152 @@ test("importArtist tracks:'all' promotes ISRC tracks across the artist's albums"
   });
   assert(request);
   expect(request.resultSummary).toContain("+1 tracks");
+});
+
+test("importArtist tracks:'all' looks up the ISRC of album tracks that have none", async () => {
+  const t = setup();
+  await configure(t);
+  stubFetch([
+    TOKEN,
+    { match: /\/v1\/artists\/a1\/albums/, body: { items: [{ id: "al1", name: "Discovery" }], total: 1 } },
+    {
+      match: /\/v1\/albums\/al1/,
+      body: {
+        id: "al1",
+        name: "Discovery",
+        artists: [{ id: "a1", name: "Daft Punk" }],
+        // Spotify album tracks are simplified track objects: no external_ids.
+        tracks: {
+          items: [
+            { id: "t1", name: "One More Time", artists: [{ id: "a1", name: "Daft Punk" }, { id: "a2", name: "Romanthony" }] },
+          ],
+          total: 1,
+        },
+      },
+    },
+    {
+      match: /\/v1\/tracks\?.*ids=t1/,
+      body: {
+        tracks: [
+          {
+            id: "t1",
+            name: "One More Time",
+            artists: [{ id: "a1", name: "Daft Punk" }, { id: "a2", name: "Romanthony" }],
+            external_ids: { isrc: "GBDUW0000001" },
+          },
+        ],
+      },
+    },
+    ARTIST,
+  ]);
+  const result = await t.action(api.example.importArtist, {
+    provider: "spotify",
+    targetMode: "providerId",
+    providerId: "a1",
+    tracks: "all",
+  });
+  expect(result.status).toBe("completed");
+  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  assert(request?.resolvedArtistId);
+  expect(request.resultSummary).toContain("+1 tracks");
+  const track = await t.query(api.example.getTrackByIsrc, { isrc: "GBDUW0000001" });
+  assert(track);
+  // The imported artist comes first, then the other credited artists.
+  expect(track.artistIds[0]).toBe(request.resolvedArtistId);
+  expect(track.artistIds).toHaveLength(2);
+});
+
+test("importing a track keeps the credited artist's provider entry and sync state", async () => {
+  const t = setup();
+  await configure(t);
+  stubFetch([
+    TOKEN,
+    {
+      match: /\/v1\/artists\/a1$/,
+      body: {
+        id: "a1",
+        name: "Justice",
+        genres: ["electro"],
+        popularity: 70,
+        images: [{ url: "https://img.example/justice.jpg" }],
+        external_urls: { spotify: "https://open.spotify.com/artist/a1" },
+      },
+    },
+    {
+      match: /\/v1\/tracks\/t1/,
+      body: {
+        id: "t1",
+        name: "Genesis",
+        external_ids: { isrc: "FR1234567890" },
+        artists: [
+          { id: "a1", name: "Justice" },
+          { id: "a9", name: "Newcomer" },
+        ],
+      },
+    },
+  ]);
+  const imported = await t.action(api.example.importArtist, { provider: "spotify", targetMode: "providerId", providerId: "a1" });
+  const request = await t.query(api.example.getImportRequest, { requestId: imported.requestId });
+  assert(request?.resolvedArtistId);
+  const before = await t.query(api.example.getArtist, { id: request.resolvedArtistId });
+  assert(before);
+  expect(before.providers[0]).toMatchObject({ imageUrl: "https://img.example/justice.jpg", popularity: 70 });
+
+  await t.action(api.example.importTrack, { provider: "spotify", providerId: "t1" });
+  const after = await t.query(api.example.getArtist, { id: request.resolvedArtistId });
+  assert(after);
+  expect(after.providers).toEqual(before.providers);
+  expect(after.nextSyncAt).toBe(before.nextSyncAt);
+  // A credited artist the catalog did not have is still created and linked.
+  const track = await t.query(api.example.getTrackByIsrc, { isrc: "FR1234567890" });
+  assert(track);
+  expect(track.artistIds).toHaveLength(2);
+  const newcomer = await t.query(api.example.getArtist, { id: track.artistIds[1] ?? request.resolvedArtistId });
+  expect(newcomer).toMatchObject({ name: "Newcomer", providers: [{ provider: "spotify", providerId: "a9" }] });
+});
+
+test("a credited artist found by name gains this provider's entry only when it has none", async () => {
+  const t = setup();
+  await configure(t);
+  // Same names as the credits below, from Apple (no Spotify entry) and from
+  // another Spotify id (already has a Spotify entry).
+  const fromApple = await t.mutation(api.example.upsertArtist, {
+    provider: "apple",
+    externalId: "ap-1",
+    value: { name: "Justice", genres: ["electro"], imageUrl: "https://img.example/apple.jpg" },
+  });
+  const otherSpotify = await t.mutation(api.example.upsertArtist, {
+    provider: "spotify",
+    externalId: "sp-old",
+    value: { name: "Uffie", genres: [], imageUrl: "https://img.example/uffie.jpg" },
+  });
+  const appleBefore = await t.query(api.example.getArtist, { id: fromApple });
+  const uffieBefore = await t.query(api.example.getArtist, { id: otherSpotify });
+  stubFetch([
+    TOKEN,
+    {
+      match: /\/v1\/tracks\/t1/,
+      body: {
+        id: "t1",
+        name: "Genesis",
+        external_ids: { isrc: "FR1234567890" },
+        artists: [
+          { id: "a1", name: "Justice" },
+          { id: "a2", name: "Uffie" },
+        ],
+      },
+    },
+  ]);
+  await t.action(api.example.importTrack, { provider: "spotify", providerId: "t1" });
+  const track = await t.query(api.example.getTrackByIsrc, { isrc: "FR1234567890" });
+  expect(track?.artistIds).toEqual([fromApple, otherSpotify]);
+  const apple = await t.query(api.example.getArtist, { id: fromApple });
+  expect(apple?.providers).toEqual([
+    ...(appleBefore?.providers ?? []),
+    { provider: "spotify", providerId: "a1", genres: [] },
+  ]);
+  expect(apple?.nextSyncAt).toBe(appleBefore?.nextSyncAt);
+  expect(await t.query(api.example.getArtist, { id: otherSpotify })).toEqual(uffieBefore);
 });
 
 test("importTrack promotes the track + its credited artists (with + without id)", async () => {
@@ -317,6 +469,27 @@ test("importPlaylist promotes ISRC tracks + ENRICHES the ISRC-less ones", async 
   assert(playlist);
   expect(playlist.title).toBe("Top Hits");
   expect(playlist.trackIds).toHaveLength(2);
+});
+
+test("importPlaylist reads the items / item shape, and a metadata-only answer keeps the stored tracks", async () => {
+  const t = setup();
+  await configure(t);
+  const entry = { id: "t1", name: "Genesis", artists: [{ id: "a1", name: "Justice" }], external_ids: { isrc: "FR1234567890" } };
+  stubFetch([TOKEN, { match: /\/v1\/playlists\/p1/, body: { id: "p1", name: "Mine", items: { items: [{ item: entry }], total: 1 } } }]);
+  const first = await t.action(api.example.importPlaylist, { provider: "spotify", providerId: "p1" });
+  const request = await t.query(api.example.getImportRequest, { requestId: first.requestId });
+  assert(request?.resolvedPlaylistId);
+  expect(await t.query(api.example.getPlaylist, { id: request.resolvedPlaylistId })).toMatchObject({
+    trackIds: [expect.any(String)],
+    membershipComplete: true,
+  });
+  // Spotify sends metadata only (no item list): the playlist is partial, not emptied.
+  stubFetch([TOKEN, { match: /\/v1\/playlists\/p1/, body: { id: "p1", name: "Mine" } }]);
+  await t.action(api.example.importPlaylist, { provider: "spotify", providerId: "p1", mode: "refresh" });
+  expect(await t.query(api.example.getPlaylist, { id: request.resolvedPlaylistId })).toMatchObject({
+    trackIds: [expect.any(String)],
+    membershipComplete: false,
+  });
 });
 
 test("importPlaylist skips enrichment when every track already has an ISRC", async () => {
@@ -489,6 +662,32 @@ test("importAlbum promotes ISRC tracks (+enrich) + artists + stores the album", 
   expect(album.title).toBe("Discovery");
   expect(album.trackIds).toHaveLength(2);
   expect(album.artistIds).toHaveLength(1);
+});
+
+test("importAlbum looks tracks up one by one when the batch endpoint answers 403 (Development Mode)", async () => {
+  const t = setup();
+  await configure(t);
+  stubFetch([
+    TOKEN,
+    {
+      match: /\/v1\/albums\/al1/,
+      body: {
+        id: "al1",
+        name: "Discovery",
+        artists: [{ id: "a1", name: "Daft Punk" }],
+        tracks: { items: [{ id: "t2", name: "Aerodynamic", artists: [{ id: "a1", name: "Daft Punk" }] }], total: 1 },
+      },
+    },
+    { match: /\/v1\/tracks\?.*ids=/, status: 403, body: { error: { status: 403, message: "Forbidden" } } },
+    {
+      match: /\/v1\/tracks\/t2/,
+      body: { id: "t2", name: "Aerodynamic", artists: [{ id: "a1", name: "Daft Punk" }], external_ids: { isrc: "GBALB0000002" } },
+    },
+  ]);
+  const result = await t.action(api.example.importAlbum, { provider: "spotify", providerId: "al1" });
+  expect(result.status).toBe("completed");
+  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  expect(request?.resultSummary).toContain("1 tracks");
 });
 
 test("importAlbum with no providerId fails", async () => {

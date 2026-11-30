@@ -299,8 +299,11 @@ importArtist(ctx, input: ImportArtistInput): Promise<ImportResult>
 With `targetMode: "name"` it imports the provider's first search hit for
 `name`; with `"providerId"` it imports `providerId`. `tracks` is `"none"`
 (default), `"top"` (the provider's top tracks) or `"all"` (the tracks of every
-album). Tracks without an ISRC are skipped; Deezer's top and album track lists
-have none, so a Deezer artist import stores no tracks. `withTracks: true`
+album). Tracks without an ISRC are looked up again when the provider has a
+batch lookup (Spotify, Apple Music) and skipped if they still have none; Deezer's
+top and album track lists have none, so a Deezer artist import stores no tracks.
+Spotify apps in Development Mode have no top-tracks endpoint, so `"top"` stores
+no tracks there; use `"all"`. `withTracks: true`
 means `"top"` when `tracks` is unset. A failure while importing tracks still
 completes the import; the error is appended to the request's `resultSummary`.
 
@@ -615,8 +618,13 @@ Sync fields on every catalog row: `syncStatus?` (`pending`, `running`,
 `synced`, `failed`, `stale`), `syncRetryCount?`, `lastSyncError?`,
 `nextSyncAt`, `lastSyncedAt?`. The refresh sweep sets an artist or track to
 `failed` with `lastSyncError` when none of its providers can be called (each
-needs credentials `configure` never stored); a later successful import or
-upsert sets it back to `synced` and clears `lastSyncError`. The refresh opt-in
+needs credentials `configure` never stored), or when all of its refresh imports
+fail because the provider no longer has it (`refresh failed: <import error>`);
+after any other refresh failure it goes back to `stale` with `lastSyncError`,
+`syncRetryCount` + 1 and `nextSyncAt` pushed out by 1 h, 6 h, then 24 h; the
+refresh claims only stale rows whose `nextSyncAt` has passed. A
+later successful import or
+upsert sets it back to `synced` and clears `lastSyncError` and `syncRetryCount`. The refresh opt-in
 lives in the component's one-row `settings` table (`refreshEnabled: boolean`);
 no row means off. Repair fields: `repairStatus?` (`clean`,
 `needs_repair`, `repairing`, `failed_repair`), `repairAttempts?`,

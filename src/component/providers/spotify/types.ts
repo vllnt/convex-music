@@ -86,8 +86,19 @@ export interface SpotifyAlbumDetail extends SpotifyAlbum {
   tracks?: SpotifyPagedTracks;
 }
 
+/**
+ * One playlist entry. Since the February 2026 Web API change the track is under
+ * `item`; `track` is the deprecated name, still sent to Extended Quota Mode apps.
+ */
 export interface SpotifyPlaylistItem {
-  track: SpotifyTrack | null;
+  item?: SpotifyTrack | null;
+  track?: SpotifyTrack | null;
+}
+
+export interface SpotifyPlaylistItems {
+  items: SpotifyPlaylistItem[];
+  total?: number;
+  next?: string | null;
 }
 
 export interface SpotifyPlaylistResponse {
@@ -97,5 +108,11 @@ export interface SpotifyPlaylistResponse {
   images?: SpotifyImage[];
   external_urls?: SpotifyExternalUrls;
   owner?: { display_name?: string };
-  tracks?: { items: SpotifyPlaylistItem[]; total?: number; next?: string | null };
+  /**
+   * The entries (February 2026 name). Development Mode apps get it only for
+   * playlists the user owns or collaborates on; other playlists are metadata only.
+   */
+  items?: SpotifyPlaylistItems;
+  /** Deprecated name of `items`. */
+  tracks?: SpotifyPlaylistItems;
 }

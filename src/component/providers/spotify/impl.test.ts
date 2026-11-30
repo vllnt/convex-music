@@ -159,13 +159,37 @@ describe("SpotifyProvider", () => {
     expect(playlist.isPartial).toBe(true);
   });
 
-  it("getPlaylist tolerates a missing tracks object", async () => {
+  it("getPlaylist reads the items / item shape Development Mode apps get", async () => {
+    const { provider } = makeProvider([
+      {
+        match: /\/playlists\/p3\?/,
+        body: {
+          id: "p3",
+          name: "Mine",
+          items: {
+            items: [
+              { item: { id: "t1", name: "A", artists: [{ id: "a1", name: "X" }] } },
+              { item: null },
+            ],
+            total: 2,
+            next: null,
+          },
+        },
+      },
+    ]);
+    const playlist = await provider.getPlaylist("p3");
+    expect(playlist.tracks.map((track) => track.externalId)).toEqual(["t1"]);
+    expect(playlist.isPartial).toBe(false);
+  });
+
+  it("getPlaylist without an item list (only metadata) is partial, not an empty playlist", async () => {
     const { provider } = makeProvider([
       { match: /\/playlists\/p2\?/, body: { id: "p2", name: "Bare" } },
     ]);
     const playlist = await provider.getPlaylist("p2");
     expect(playlist.tracks).toEqual([]);
     expect(playlist.value.title).toBe("Bare");
+    expect(playlist.isPartial).toBe(true);
   });
 
   it("getArtistTopTracks maps every track", async () => {
@@ -319,6 +343,31 @@ describe("SpotifyProvider", () => {
     const tracks = await provider.getSeveralTracks(["t1", "t2", "t3"]);
     expect(tracks.map((t) => t.externalId)).toEqual(["t1", "t3"]);
     expect(urls).toHaveLength(2);
+  });
+
+  it("getSeveralTracks falls back to GET /tracks/{id} when the batch endpoint answers 403", async () => {
+    const { provider, urls } = makeProvider([
+      { match: /\/tracks\?ids=/, status: 403, body: { error: { status: 403 } } },
+      {
+        match: /\/tracks\/t1\?/,
+        body: { id: "t1", name: "A", artists: [{ id: "a", name: "X" }], external_ids: { isrc: "ISRC00000001" } },
+      },
+      // an id the provider no longer has is skipped, like a null in the batch answer
+      { match: /\/tracks\/t2\?/, status: 404, body: { error: { status: 404 } } },
+    ]);
+    const tracks = await provider.getSeveralTracks(["t1", "t2"]);
+    expect(tracks.map((t) => [t.externalId, t.value.isrc])).toEqual([["t1", "ISRC00000001"]]);
+    expect(urls.filter((url) => /\/tracks\/t\d/.test(url))).toHaveLength(2);
+  });
+
+  it("getSeveralTracks still throws other errors", async () => {
+    const batchDenied = makeProvider([{ match: /\/tracks\?ids=/, status: 401, body: {} }]);
+    await expect(batchDenied.provider.getSeveralTracks(["t1"])).rejects.toThrow(/spotify API error 401/);
+    const singleDenied = makeProvider([
+      { match: /\/tracks\?ids=/, status: 403, body: {} },
+      { match: /\/tracks\/t1\?/, status: 401, body: {} },
+    ]);
+    await expect(singleDenied.provider.getSeveralTracks(["t1"])).rejects.toThrow(/spotify API error 401/);
   });
 
   it("getSeveralTracks returns empty for no ids", async () => {

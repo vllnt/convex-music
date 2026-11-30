@@ -151,7 +151,7 @@ test("listStale handles the track kind", async () => {
   expect(await t.query(api.example.listStale, { kind: "track" })).toHaveLength(1);
 });
 
-test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async () => {
+test("recoverStuckSyncs salvages rows left running by a re-sync that never finished", async () => {
   const t = await setup();
   await configureSpotify(t);
   stubFailingFetch();
@@ -161,8 +161,17 @@ test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async 
     value: { name: "X", genres: [] },
   });
   await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
-  // runRefresh leases the row `running`, then the re-import fails (the provider
-  // answers 404) -> the row is left stuck in `running`.
+  // An import of the same artist is already in flight, so runRefresh leases the
+  // row `running` and attaches to that import, which never finishes -> the row
+  // is left stuck in `running`.
+  const inFlight = {
+    requestType: "refresh",
+    targetMode: "providerId",
+    providerScope: "spotify",
+    provider: "spotify",
+    providerId: "a1",
+  } as const;
+  await t.mutation(api.example.createImportRequest, { entityType: "artist", ...inFlight });
   await t.action(api.example.runRefresh, { kind: "artist" });
   // within the lease -> not recovered
   expect(
@@ -191,6 +200,11 @@ test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async 
     kind: "track",
     now: Date.now() + YEAR_MS,
   });
+  await t.mutation(api.example.createImportRequest, {
+    entityType: "track",
+    ...inFlight,
+    providerId: "t1",
+  });
   await t.action(api.example.runRefresh, { kind: "track" });
   expect(
     await t.mutation(api.example.recoverStuckSyncs, {
@@ -203,6 +217,94 @@ test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async 
   expect(
     await t.mutation(api.example.recoverStuckSyncs, { kind: "track" }),
   ).toBe(0);
+});
+
+test("a row whose refresh fails is marked failed and does not starve other stale rows", async () => {
+  const t = await setup();
+  await configureSpotify(t);
+  const goneId = await t.mutation(api.example.upsertArtist, { provider: "spotify", externalId: "gone", value: { name: "Gone", genres: [] } });
+  const aliveId = await t.mutation(api.example.upsertArtist, { provider: "spotify", externalId: "alive", value: { name: "Alive", genres: [] } });
+  await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
+  // Spotify answers 404 for "gone" (deleted upstream) and the artist for "alive".
+  stubSpotifyArtist("alive");
+  // Three sweeps with room for one row each, with the hourly recover between them.
+  for (let sweep = 1; sweep <= 3; sweep++) {
+    await t.action(api.example.runRefresh, { kind: "artist", limit: 1 });
+    await t.mutation(api.example.recoverStuckSyncs, { kind: "artist", now: Date.now() + sweep * 3_600_000 });
+  }
+  expect((await t.query(api.example.getArtist, { id: aliveId }))?.syncStatus).toBe("synced");
+  const gone = await t.query(api.example.getArtist, { id: goneId });
+  expect(gone?.syncStatus).toBe("failed");
+  expect(gone?.lastSyncError).toMatch(/^refresh failed: .*spotify API error 404/);
+  // Only one failed import: the failed row is not claimed again.
+  expect(await t.query(api.example.listImportRequests, { status: "failed" })).toHaveLength(1);
+});
+
+test("a row whose refresh fails for a temporary reason waits out its backoff, then is retried", async () => {
+  const t = await setup();
+  await configureSpotify(t);
+  const flakyId = await t.mutation(api.example.upsertArtist, { provider: "spotify", externalId: "flaky", value: { name: "Flaky", genres: [] } });
+  const aliveId = await t.mutation(api.example.upsertArtist, { provider: "spotify", externalId: "alive", value: { name: "Alive", genres: [] } });
+  // A year later both rows are due and the cron marks them stale.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + YEAR_MS);
+  try {
+    await t.mutation(api.example.markStale, { kind: "artist" });
+    // Spotify answers 503 for "flaky" until `flakyUp`, and the artist otherwise.
+    let flakyUp = false;
+    vi.stubGlobal("fetch", (url: string | URL): Promise<Response> => {
+      const target = String(url);
+      if (TOKEN_ROUTE.test(target)) {
+        return Promise.resolve(Response.json({ access_token: "tok", token_type: "Bearer", expires_in: 3600 }));
+      }
+      const id = target.endsWith("/v1/artists/flaky") ? "flaky" : "alive";
+      if (id === "flaky" && !flakyUp) {
+        return Promise.resolve(new Response("{}", { status: 503, headers: { "Retry-After": "0" } }));
+      }
+      return Promise.resolve(Response.json({ id, name: id, genres: [] }));
+    });
+
+    // Sweep 1 claims "flaky" first (older), fails, and claims it only once even with room for more.
+    expect(await t.action(api.example.runRefresh, { kind: "artist", limit: 1 })).toEqual({ refreshed: 1 });
+    const flaky = await t.query(api.example.getArtist, { id: flakyId });
+    expect(flaky).toMatchObject({ syncStatus: "stale", syncRetryCount: 1 });
+    expect(flaky?.lastSyncError).toMatch(/^refresh failed: .*spotify API error 503/);
+    // Sweep 2 refreshes "alive"; the backed-off row is not due for an hour.
+    flakyUp = true;
+    expect(await t.action(api.example.runRefresh, { kind: "artist", limit: 5 })).toEqual({ refreshed: 1 });
+    expect((await t.query(api.example.getArtist, { id: aliveId }))?.syncStatus).toBe("synced");
+    expect(await t.query(api.example.getArtist, { id: flakyId })).toMatchObject({ syncStatus: "stale" });
+    // 59 minutes later it is still not claimed.
+    vi.setSystemTime(Date.now() + 59 * 60 * 1000);
+    expect(await t.action(api.example.runRefresh, { kind: "artist", limit: 5 })).toEqual({ refreshed: 0 });
+    // After the hour it is claimed; Spotify is back, so it is synced and the error cleared.
+    vi.setSystemTime(Date.now() + 2 * 60 * 1000);
+    expect(await t.action(api.example.runRefresh, { kind: "artist", limit: 5 })).toEqual({ refreshed: 1 });
+    const synced = await t.query(api.example.getArtist, { id: flakyId });
+    expect(synced).toMatchObject({ syncStatus: "synced" });
+    expect(synced?.lastSyncError).toBeUndefined();
+    expect(synced?.syncRetryCount).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a row backed off after a failure is not claimed again in the same sweep", async () => {
+  const t = await setup();
+  await configureSpotify(t);
+  await t.mutation(api.example.upsertArtist, { provider: "spotify", externalId: "a1", value: { name: "X", genres: [] } });
+  await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
+  // A temporary error (401: credentials being rotated) puts the row back to `stale`.
+  vi.stubGlobal("fetch", (url: string | URL) =>
+    Promise.resolve(
+      TOKEN_ROUTE.test(String(url))
+        ? Response.json({ access_token: "tok", token_type: "Bearer", expires_in: 3600 })
+        : new Response("{}", { status: 401 }),
+    ),
+  );
+  expect(await t.action(api.example.runRefresh, { kind: "artist", limit: 5 })).toEqual({ refreshed: 1 });
+  expect(await t.query(api.example.listImportRequests, { status: "failed" })).toHaveLength(1);
+  expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(1);
 });
 
 const TOKEN_ROUTE = /accounts\.spotify\.com\/api\/token/;
@@ -396,7 +498,9 @@ test("the claim cap does not end the sweep: a refreshable row after 25 unrefresh
 
   expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 1 });
   expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(0);
-  expect((await t.query(api.example.getArtist, { id: musicbrainz }))?.syncStatus).toBe(
-    "running",
-  );
+  // It was claimed and its re-import attempted (the stubbed provider fails it).
+  expect(await t.query(api.example.getArtist, { id: musicbrainz })).toMatchObject({
+    syncStatus: "failed",
+    lastSyncError: expect.stringMatching(/^refresh failed: /),
+  });
 });

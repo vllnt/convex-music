@@ -78,11 +78,13 @@ const SOURCE_IMPORTERS: Record<SourceTarget, SourceImporter> = {
  * `configure()` never stored) is marked `failed` with a `lastSyncError` by
  * `claimNextStale` and never retried by the sweep.
  *
- * `refreshed` counts rows claimed + dispatched, not necessarily re-synced: a row
- * whose providers all fail stays `running` (the imports record their own failure
- * but don't throw) until `recoverStuckSyncs` salvages it back to `stale` after the
- * lease — the lease doubles as the retry backoff. A persistently-failing row thus
- * retries slowly (lease-paced, rate-limited), never hot-loops.
+ * `refreshed` counts rows claimed + dispatched, not necessarily re-synced. When
+ * every import of a claimed row fails, `recordRefreshFailure` ends the claim:
+ * the row goes back to `stale` with `nextSyncAt` pushed out by 1 h, 6 h, then
+ * 24 h, and only due rows are claimed, so it is not tried again before then;
+ * when the provider no longer has the entity (404 / 410), the row is
+ * marked `failed` and not retried. `recoverStuckSyncs` only salvages a claim
+ * whose sweep crashed.
  */
 export const runRefresh = action({
   args: {
@@ -114,27 +116,30 @@ export const runRefresh = action({
       if (row.status === "capped") continue;
       const providers: ReadonlyArray<{ provider: Provider; providerId: string }> =
         row.providers;
-      if (args.kind === "artist") {
-        await Promise.all(
-          providers.map((prov) =>
-            importArtistFlow(ctx, {
-              provider: prov.provider,
-              targetMode: "providerId",
-              providerId: prov.providerId,
-              mode: "refresh",
-            }),
-          ),
-        );
-      } else {
-        await Promise.all(
-          providers.map((prov) =>
-            importTrackFlow(ctx, {
-              provider: prov.provider,
-              providerId: prov.providerId,
-              mode: "refresh",
-            }),
-          ),
-        );
+      const outcomes = await Promise.all(
+        providers.map((prov) =>
+          args.kind === "artist"
+            ? importArtistFlow(ctx, {
+                provider: prov.provider,
+                targetMode: "providerId",
+                providerId: prov.providerId,
+                mode: "refresh",
+              })
+            : importTrackFlow(ctx, {
+                provider: prov.provider,
+                providerId: prov.providerId,
+                mode: "refresh",
+              }),
+        ),
+      );
+      // Every import failed: record it now (back off, or `failed` when the
+      // provider no longer has the entity) instead of leaving the row `running`.
+      if (outcomes.every((outcome) => outcome.status === "failed")) {
+        await ctx.runMutation(internal.sync.mutations.recordRefreshFailure, {
+          kind: args.kind,
+          id: row.id,
+          requestIds: outcomes.map((outcome) => outcome.requestId),
+        });
       }
       refreshed += 1;
     }
