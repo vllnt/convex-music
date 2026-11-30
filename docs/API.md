@@ -779,7 +779,7 @@ Call these from your own host functions with `ctx.runQuery`,
 | `imports.mutations.recoverAbandoned` | mutation | `{ status, before?, batch? }` (batch 1..500, default 100)          | Number marked `stale`                           |
 | `imports.mutations.pruneTerminal`   | mutation | `{ status, before?, batch? }` (batch 1..500, default 100)           | Number deleted                                  |
 | `sync.queries.listStale`            | query    | `{ kind, limit? }` (default 100)                                    | Stale artist or track rows                      |
-| `sync.mutations.markStale`          | mutation | `{ kind, limit?, now? }` (limit 1..500, default 200)                | Number marked `stale` (`0` until `setRefreshEnabled(true)`) |
+| `sync.mutations.markStale`          | mutation | `{ kind, limit?, now? }` (limit 1..500, default 200); a future `now` also sets each marked row's `nextSyncAt` back to the current time, so the next refresh sweep takes it | Number marked `stale` (`0` until `setRefreshEnabled(true)`) |
 | `sync.mutations.recoverStuckSyncs`  | mutation | `{ kind, leaseMs?, now?, limit? }` (lease 10 min, limit 200)        | Number moved from `running` back to `stale`     |
 
 `addSource` `kind` is `"artist" | "track" | "playlist" | "album"` and `by` is

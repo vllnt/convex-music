@@ -96,6 +96,20 @@ describe("DeezerProvider", () => {
     expect((await p.search("one", "track"))[0]?.type).toBe("track");
   });
 
+  it("an unknown id (HTTP 200 with Deezer's code 800 'no data' error) throws a not-found error", async () => {
+    const noData = { error: { type: "DataException", message: "no data", code: 800 } };
+    const p = makeProvider([
+      { match: /\/(artist|track|album|playlist)\/404$/, body: noData },
+      { match: /\/track\/busy$/, body: { error: { type: "Exception", message: "Quota limit exceeded", code: 4 } } },
+    ]);
+    await expect(p.getArtist("404")).rejects.toThrow('deezer: artist "404" not found');
+    await expect(p.getTrack("404")).rejects.toThrow('deezer: track "404" not found');
+    await expect(p.getAlbum("404")).rejects.toThrow('deezer: album "404" not found');
+    await expect(p.getPlaylist("404")).rejects.toThrow('deezer: playlist "404" not found');
+    // Any other Deezer error body is not treated as not found.
+    await expect(p.getTrack("busy")).resolves.toBeDefined();
+  });
+
   it("searchByIsrc returns the track, or [] on a Deezer error", async () => {
     const hit = makeProvider([
       { match: /\/track\/isrc:GBDUW0000059/, body: track(1, "GBDUW0000059") },

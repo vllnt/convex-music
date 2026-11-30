@@ -421,7 +421,7 @@ error text (`String(error)`) in the request's `errorSummary`, for example
 | `<provider> API error <status>: <body>`                                     | The provider answered a non-retryable status, or a retryable one on the last attempt                | Check the id and credentials; retry later on `429` / `5xx`                               |
 | `<provider> API timeout after <ms>ms`                                       | The last attempt took longer than 15 seconds                                                       | Retry later                                                                              |
 | `musicbrainz: <method> not supported (facts-only provider)` (or `wikidata:`) | A track, album, playlist or artist-tracks call on MusicBrainz or Wikidata                         | Use Spotify, Apple or Deezer for those; MusicBrainz and Wikidata supply artist facts     |
-| `apple: <kind> "<id>" not found` / `wikidata: entity "<id>" not found`      | The provider has no entity with this id                                                            | Check the id                                                                             |
+| `apple: <kind> "<id>" not found` / `deezer: <kind> "<id>" not found` / `wikidata: entity "<id>" not found` | The provider has no entity with this id (Deezer answers HTTP 200 with its `800` "no data" error)                                                            | Check the id                                                                             |
 | `no artist found for "<name>"`                                              | `importArtist` by name found no search result                                                      | Check the name, or import by `providerId`                                                |
 | `import by providerId requires a providerId` (or `track`, `playlist`, `album import requires a providerId`) | An import got an empty `providerId`, or `targetMode: "providerId"` without one | Pass the provider id                                                                     |
 | `Invalid import transition: <from> -> <to>`                                 | An import tried to finish a request that is no longer `running`, after `IMPORT_LEASE_LOST`         | See `IMPORT_LEASE_LOST`                                                                  |
@@ -463,7 +463,8 @@ rejected by Convex argument validation before the component runs.
   apps in Extended Quota Mode are not affected. For them:
   - The batch track lookup (`GET /tracks?ids=`) answers 403, so the component
     looks each track up with `GET /tracks/{id}`: one call per track instead of
-    one per 50, which uses more of the app's quota.
+    one per 50, which uses more of the app's quota. Each lookup first tries one
+    batch call of up to 50 ids; after its 403 no other batch call is sent.
   - Artist top tracks (`GET /artists/{id}/top-tracks`) are gone, so
     `tracks: "top"` (and `withTracks`) imports the artist but no tracks; the
     error is in the request's `resultSummary`. Use `tracks: "all"`.

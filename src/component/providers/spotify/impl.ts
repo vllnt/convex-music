@@ -226,7 +226,9 @@ export class SpotifyProvider implements MusicProvider {
    * Batch track lookup (`GET /tracks?ids=`). Spotify removed that endpoint for
    * Development Mode apps in February 2026 (it answers 403), so on a 403 this
    * falls back to one `GET /tracks/{id}` per id; an id that answers 404 is
-   * skipped, like a `null` in the batch answer.
+   * skipped, like a `null` in the batch answer. The first chunk of 50 ids is
+   * sent alone, so a Development Mode app makes one batch call per lookup, not
+   * one per chunk.
    */
   async getSeveralTracks(externalIds: string[]): Promise<ProviderTrack[]> {
     try {
@@ -254,15 +256,18 @@ export class SpotifyProvider implements MusicProvider {
     for (let i = 0; i < externalIds.length; i += this.cfg.batchSize) {
       chunks.push(externalIds.slice(i, i + this.cfg.batchSize));
     }
-    const pages = await mapWithConcurrency(
-      chunks,
-      this.cfg.albumConcurrency,
-      (chunk) =>
-        this.api<SpotifySeveralTracksResponse>("/tracks", {
-          ids: chunk.join(","),
-          market: this.cfg.market,
-        }),
-    );
+    const page = (chunk: string[]) =>
+      this.api<SpotifySeveralTracksResponse>("/tracks", {
+        ids: chunk.join(","),
+        market: this.cfg.market,
+      });
+    const [first, ...rest] = chunks;
+    if (first === undefined) return [];
+    // A 403 on the first chunk ends the batch before the other chunks are sent.
+    const pages = [
+      await page(first),
+      ...(await mapWithConcurrency(rest, this.cfg.albumConcurrency, page)),
+    ];
     const out: ProviderTrack[] = [];
     for (const page of pages) {
       for (const track of page.tracks) {

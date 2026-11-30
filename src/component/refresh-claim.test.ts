@@ -53,6 +53,7 @@ test("recordRefreshFailure backs off temporary failures and fails rows the provi
     return {
       gone: await request("ProviderHttpError: spotify API error 404: not found"),
       appleGone: await request('Error: apple: artist "x" not found'),
+      deezerGone: await request('Error: deezer: artist "x" not found'),
       busy: await request("ProviderHttpError: spotify API error 503: busy"),
       first: await artist("first"),
       second: await artist("second", 1),
@@ -69,7 +70,7 @@ test("recordRefreshFailure backs off temporary failures and fails rows the provi
   await record("artist", ids.first, [ids.busy]);
   await record("artist", ids.second, ["missing"]);
   await record("artist", ids.later, [ids.busy]);
-  await record("artist", ids.deleted, [ids.gone, ids.appleGone]);
+  await record("artist", ids.deleted, [ids.gone, ids.appleGone, ids.deezerGone]);
   await record("artist", ids.mixed, [ids.gone, ids.busy]);
   await record("artist", ids.idle, [ids.busy]);
   // An id from the other table changes nothing.

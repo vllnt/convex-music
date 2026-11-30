@@ -31,6 +31,7 @@ import {
 import type {
   DeezerAlbum,
   DeezerArtist,
+  DeezerError,
   DeezerList,
   DeezerPlaylist,
   DeezerTrack,
@@ -75,6 +76,25 @@ export class DeezerProvider implements MusicProvider {
     return fetchJson<T>("deezer", url.toString(), {}, this.cfg.retry, this.deps);
   }
 
+  /**
+   * Fetch one artist, track, album or playlist by id. Deezer answers an unknown
+   * id with HTTP 200 and the error body `{ error: { code: 800, message: "no data" } }`,
+   * so that answer throws `deezer: <kind> "<id>" not found` (a refresh then
+   * marks the row `failed`, like a 404 from another provider).
+   */
+  private async entity<T>(
+    kind: "artist" | "track" | "album" | "playlist",
+    externalId: string,
+  ): Promise<T> {
+    const raw = await this.api<T | DeezerError>(
+      `/${kind}/${encodeURIComponent(externalId)}`,
+    );
+    if (isNoData(raw)) {
+      throw new Error(`deezer: ${kind} "${externalId}" not found`);
+    }
+    return raw as T;
+  }
+
   private toTrack(raw: DeezerTrack): ProviderTrack {
     return { externalId: String(raw.id), value: mapDeezerTrack(raw) };
   }
@@ -89,28 +109,20 @@ export class DeezerProvider implements MusicProvider {
   }
 
   async getArtist(externalId: string): Promise<ProviderArtist> {
-    const raw = await this.api<DeezerArtist>(
-      `/artist/${encodeURIComponent(externalId)}`,
-    );
+    const raw = await this.entity<DeezerArtist>("artist", externalId);
     return { externalId: String(raw.id), value: mapDeezerArtist(raw) };
   }
 
   async getTrack(externalId: string): Promise<ProviderTrack> {
-    return this.toTrack(
-      await this.api<DeezerTrack>(`/track/${encodeURIComponent(externalId)}`),
-    );
+    return this.toTrack(await this.entity<DeezerTrack>("track", externalId));
   }
 
   async getAlbum(externalId: string): Promise<ProviderAlbum> {
-    return this.toAlbum(
-      await this.api<DeezerAlbum>(`/album/${encodeURIComponent(externalId)}`),
-    );
+    return this.toAlbum(await this.entity<DeezerAlbum>("album", externalId));
   }
 
   async getPlaylist(externalId: string): Promise<ProviderPlaylist> {
-    const raw = await this.api<DeezerPlaylist>(
-      `/playlist/${encodeURIComponent(externalId)}`,
-    );
+    const raw = await this.entity<DeezerPlaylist>("playlist", externalId);
     return {
       externalId: String(raw.id),
       value: mapDeezerPlaylist(raw),
@@ -178,4 +190,11 @@ export class DeezerProvider implements MusicProvider {
       ? [this.toTrack(raw)]
       : [];
   }
+}
+
+/** Deezer's "no data" error code: the id does not exist (or is no longer available). */
+const DEEZER_NO_DATA = 800;
+
+function isNoData(raw: unknown): raw is DeezerError {
+  return (raw as Partial<DeezerError> | null)?.error?.code === DEEZER_NO_DATA;
 }
