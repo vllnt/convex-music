@@ -72,7 +72,9 @@ async function runOrDedupe(
  * (else drop them), and upsert each track + its credited artists. Returns the
  * unified track ids. Shared by the artist, playlist + album import traversals;
  * an artist import passes its artist as `leadArtistId`, which every track then
- * lists first.
+ * lists first. When `onLookupError` is given, a failed ISRC lookup is passed to
+ * it and the tracks that already have an ISRC are still stored (artist
+ * imports); without it the lookup error is thrown (album and playlist imports).
  */
 async function promoteTracks(
   ctx: ActionCtx,
@@ -80,17 +82,21 @@ async function promoteTracks(
   adapter: MusicProvider,
   tracks: ProviderTrack[],
   leadArtistId?: Id<"artists">,
+  onLookupError?: (error: unknown) => void,
 ): Promise<Array<Id<"tracks">>> {
   const promotable = tracks.filter((track) => track.value.isrc !== undefined);
   const needsEnrich = tracks.filter((track) => track.value.isrc === undefined);
-  const enriched =
-    needsEnrich.length > 0 && adapter.getSeveralTracks !== undefined
-      ? (
-          await adapter.getSeveralTracks(
-            needsEnrich.map((track) => track.externalId),
-          )
-        ).filter((track) => track.value.isrc !== undefined)
-      : [];
+  let enriched: ProviderTrack[] = [];
+  if (needsEnrich.length > 0 && adapter.getSeveralTracks !== undefined) {
+    try {
+      enriched = (
+        await adapter.getSeveralTracks(needsEnrich.map((track) => track.externalId))
+      ).filter((track) => track.value.isrc !== undefined);
+    } catch (err) {
+      if (onLookupError === undefined) throw err;
+      onLookupError(err);
+    }
+  }
   const withArtists = await mapWithConcurrency(
     [...promotable, ...enriched],
     IMPORT_CONCURRENCY,
@@ -183,12 +189,17 @@ async function runArtistImportFlow(
         await heartbeat(ctx, args.requestId);
         // Album tracks carry no ISRC on some providers (Spotify), so they are
         // looked up like album and playlist tracks before they can be stored.
+        // If that lookup fails, the tracks that have an ISRC are still stored
+        // and the import is reported as tracks partial.
         const trackIds = await promoteTracks(
           ctx,
           args.provider,
           adapter,
           fetched,
           artistId,
+          (err) => {
+            tracksError = String(err);
+          },
         );
         trackCount = trackIds.length;
       } catch (err) {
