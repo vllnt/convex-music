@@ -32,8 +32,9 @@ All notable changes to this project are documented here. The format is based on
   it marks due at once, so they are still refreshed by the next sweep.
 - Deezer: an unknown or removed id (Deezer answers HTTP 200 with its `800` "no data" error, not
   a 404) now throws `deezer: <kind> "<id>" not found` from `getArtist`, `getTrack`, `getAlbum` and
-  `getPlaylist`, so a refresh marks the row `failed` instead of retrying it every day. Other Deezer
-  error answers are handled as before.
+  `getPlaylist`, so a refresh marks the row `failed` instead of retrying it every day. An artist's
+  listed album that answers this way is skipped, as before, so `importArtist` with `tracks: "all"`
+  still stores the other albums' tracks. Other Deezer error answers are handled as before.
 - Spotify track lookups on a Development Mode app send one batch call (`GET /tracks?ids=`) per
   lookup instead of one per 50 tracks: after the first chunk answers 403, the other chunks are not
   sent and each track is looked up on its own.

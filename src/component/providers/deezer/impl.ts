@@ -90,7 +90,7 @@ export class DeezerProvider implements MusicProvider {
       `/${kind}/${encodeURIComponent(externalId)}`,
     );
     if (isNoData(raw)) {
-      throw new Error(`deezer: ${kind} "${externalId}" not found`);
+      throw new DeezerNotFoundError(`deezer: ${kind} "${externalId}" not found`);
     }
     return raw as T;
   }
@@ -146,12 +146,21 @@ export class DeezerProvider implements MusicProvider {
     );
     const isPartial = res.next !== undefined;
     const slice = res.data.slice(0, this.cfg.maxAlbumsPerArtist);
+    // A listed album Deezer no longer has is skipped (it would add no tracks);
+    // any other error still fails the call.
     const albums = await mapWithConcurrency(
       slice,
       this.cfg.albumConcurrency,
-      (album) => this.getAlbum(String(album.id)),
+      async (album) => {
+        try {
+          return await this.getAlbum(String(album.id));
+        } catch (err) {
+          if (err instanceof DeezerNotFoundError) return null;
+          throw err;
+        }
+      },
     );
-    return { albums, isPartial };
+    return { albums: albums.filter((album) => album !== null), isPartial };
   }
 
   async search(
@@ -191,6 +200,9 @@ export class DeezerProvider implements MusicProvider {
       : [];
   }
 }
+
+/** Thrown for Deezer's "no data" answer; `String(err)` stays `Error: deezer: <kind> "<id>" not found`. */
+class DeezerNotFoundError extends Error {}
 
 /** Deezer's "no data" error code: the id does not exist (or is no longer available). */
 const DEEZER_NO_DATA = 800;
