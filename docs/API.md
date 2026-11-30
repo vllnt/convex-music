@@ -619,8 +619,11 @@ Sync fields on every catalog row: `syncStatus?` (`pending`, `running`,
 `nextSyncAt`, `lastSyncedAt?`. The refresh sweep sets an artist or track to
 `failed` with `lastSyncError` when none of its providers can be called (each
 needs credentials `configure` never stored), or when all of its refresh imports
-fail (`refresh failed: <import error>`); a later successful import or
-upsert sets it back to `synced` and clears `lastSyncError`. The refresh opt-in
+fail because the provider no longer has it (`refresh failed: <import error>`);
+after any other refresh failure it goes back to `stale` with `lastSyncError`,
+`syncRetryCount` + 1 and `nextSyncAt` pushed out by 1 h, 6 h, then 24 h. A
+later successful import or
+upsert sets it back to `synced` and clears `lastSyncError` and `syncRetryCount`. The refresh opt-in
 lives in the component's one-row `settings` table (`refreshEnabled: boolean`);
 no row means off. Repair fields: `repairStatus?` (`clean`,
 `needs_repair`, `repairing`, `failed_repair`), `repairAttempts?`,

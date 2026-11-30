@@ -22,9 +22,13 @@ All notable changes to this project are documented here. The format is based on
 - Importing a track, album or playlist no longer overwrites its credited artists: an artist
   already in the catalog keeps its per-provider image, url, popularity and genres and its sync
   fields. A credited artist is only created when missing, or given a provider entry it lacks.
-- A refresh whose imports all fail (for example an artist deleted upstream) now marks the row
-  `syncStatus: "failed"` with `lastSyncError: "refresh failed: <error>"`. Before, the row stayed
-  `running`, went back to `stale` first in line, and a few such rows took every refresh sweep.
+- A refresh whose imports all fail no longer leaves the row `running`. Before, the recover cron put
+  it back to `stale` first in line, and a few rows that always fail (for example artists deleted
+  upstream) took every refresh sweep. Now the row records `lastSyncError: "refresh failed: <error>"`;
+  if the provider no longer has it (404, 410, "not found") it is marked `syncStatus: "failed"`,
+  otherwise (timeout, `5xx`, `429`, credentials) it goes back to `stale` with `nextSyncAt` pushed
+  out by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries), behind the other stale rows. A
+  sweep claims a row at most once.
 - Docs: the README Quick start imports the artist with `tracks: "none"` (Spotify's top-tracks
   endpoint is gone for Development Mode apps), the README lists the Spotify Development Mode
   limits, and `ROADMAP.md` shows the repo public and stable releases on npm.

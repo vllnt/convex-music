@@ -109,7 +109,11 @@ const DEFAULT_SYNC_LEASE_MS = 10 * 60 * 1000;
  * action/mutation boundaries.
  */
 export const claimNextStale = internalMutation({
-  args: { kind: v.union(v.literal("artist"), v.literal("track")) },
+  args: {
+    kind: v.union(v.literal("artist"), v.literal("track")),
+    /** Row ids this sweep already refreshed; they are not claimed again. */
+    skip: v.optional(v.array(v.string())),
+  },
   returns: v.union(
     v.null(),
     v.object({
@@ -122,7 +126,7 @@ export const claimNextStale = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
     for (let marked = 0; marked < MAX_UNREFRESHABLE_PER_CLAIM; marked++) {
-      const stale = await nextStale(ctx, args.kind);
+      const stale = await nextStale(ctx, args.kind, new Set(args.skip));
       if (stale === null) return null;
       const ready: Array<{ provider: Provider; providerId: string }> = [];
       for (const entry of stale.row.providers) {
@@ -153,43 +157,97 @@ export const claimNextStale = internalMutation({
   },
 });
 
+/** Waits before a row whose refresh failed for a temporary reason is tried again. */
+const REFRESH_BACKOFF_MS = {
+  first: 60 * 60 * 1000,
+  second: 6 * 60 * 60 * 1000,
+  later: 24 * 60 * 60 * 1000,
+};
+
 /**
- * End a claimed refresh whose imports all failed: mark the row `failed` with
- * the import's error, so the refresh sweep stops picking it (as for a row with
- * no callable provider). Left `running`, `recoverStuckSyncs` would put it back
- * first in line, and a few rows that always fail (deleted upstream) would take
- * every sweep. A row that is no longer `running` is left alone; a later
- * successful import sets it back to `synced`.
+ * An import error that a retry cannot fix: the provider no longer has the
+ * entity (HTTP 404 / 410, or the Apple / Wikidata "not found" answer).
  */
-export const failRefresh = internalMutation({
+const PERMANENT_REFRESH_ERROR = /API error (?:404|410)\b|" not found$/;
+
+/**
+ * End a claimed refresh whose imports all failed, so the row is not left
+ * `running` (the recover cron would put it back first in line, and a few rows
+ * that always fail would take every sweep). When every import failed because
+ * the provider no longer has the entity (404 / 410, "not found"), the row is
+ * marked `failed` and the sweep stops picking it. Any other failure (timeout,
+ * 5xx, 429, credentials) puts it back to `stale` with `nextSyncAt` pushed out
+ * by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries), so it moves
+ * behind the other stale rows and is tried again later. Both record
+ * `lastSyncError: "refresh failed: <errors>"`. A row that is no longer
+ * `running` is left alone; a later successful import sets it back to `synced`.
+ */
+export const recordRefreshFailure = internalMutation({
   args: {
     kind: v.union(v.literal("artist"), v.literal("track")),
     /** The row `claimNextStale` claimed. */
     id: v.string(),
-    /** The failed import request, whose `errorSummary` becomes `lastSyncError`. */
-    requestId: v.string(),
+    /** The failed import requests; their `errorSummary` values decide the outcome. */
+    requestIds: v.array(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const requestId = ctx.db.normalizeId("importRequests", args.requestId);
-    const request = requestId === null ? null : await ctx.db.get("importRequests", requestId);
-    const fields = {
-      syncStatus: "failed" as const,
-      lastSyncError: `refresh failed: ${request?.errorSummary ?? "import request not found"}`,
-      updatedAt: Date.now(),
-    };
+    const errors = await Promise.all(
+      args.requestIds.map(async (value) => {
+        const requestId = ctx.db.normalizeId("importRequests", value);
+        const request = requestId === null ? null : await ctx.db.get("importRequests", requestId);
+        return request?.errorSummary ?? "import request not found";
+      }),
+    );
+    const fields = (row: { syncRetryCount?: number }) =>
+      refreshFailureFields(row, errors, Date.now());
     if (args.kind === "artist") {
       const id = ctx.db.normalizeId("artists", args.id);
       const row = id === null ? null : await ctx.db.get("artists", id);
-      if (row?.syncStatus === "running") await ctx.db.patch("artists", row._id, fields);
+      if (row?.syncStatus === "running") await ctx.db.patch("artists", row._id, fields(row));
       return null;
     }
     const id = ctx.db.normalizeId("tracks", args.id);
     const row = id === null ? null : await ctx.db.get("tracks", id);
-    if (row?.syncStatus === "running") await ctx.db.patch("tracks", row._id, fields);
+    if (row?.syncStatus === "running") await ctx.db.patch("tracks", row._id, fields(row));
     return null;
   },
 });
+
+/** Sync fields `recordRefreshFailure` writes. */
+interface RefreshFailureFields {
+  syncStatus: "failed" | "stale";
+  lastSyncError: string;
+  updatedAt: number;
+  syncRetryCount?: number;
+  nextSyncAt?: number;
+}
+
+/** The sync fields for a row whose refresh imports all failed with `errors`. */
+function refreshFailureFields(
+  row: { syncRetryCount?: number },
+  errors: readonly string[],
+  now: number,
+): RefreshFailureFields {
+  const lastSyncError = `refresh failed: ${errors.join("; ")}`;
+  if (errors.every((error) => PERMANENT_REFRESH_ERROR.test(error))) {
+    return { syncStatus: "failed", lastSyncError, updatedAt: now };
+  }
+  const retries = (row.syncRetryCount ?? 0) + 1;
+  const waitMs =
+    retries === 1
+      ? REFRESH_BACKOFF_MS.first
+      : retries === 2
+        ? REFRESH_BACKOFF_MS.second
+        : REFRESH_BACKOFF_MS.later;
+  return {
+    syncStatus: "stale",
+    lastSyncError,
+    syncRetryCount: retries,
+    nextSyncAt: now + waitMs,
+    updatedAt: now,
+  };
+}
 
 /**
  * Most rows `claimNextStale` marks `failed` (no callable provider) in one call,
@@ -201,23 +259,31 @@ type StaleRow =
   | { table: "artists"; row: Doc<"artists"> }
   | { table: "tracks"; row: Doc<"tracks"> };
 
-/** The oldest `stale` row of a kind (by the `by_sync` index), or `null`. */
+/**
+ * The oldest `stale` row of a kind (by the `by_sync` index) whose id is not in
+ * `skip`, or `null`. Reads at most `skip.size + 1` rows.
+ */
 async function nextStale(
   ctx: MutationCtx,
   kind: "artist" | "track",
+  skip: ReadonlySet<string>,
 ): Promise<StaleRow | null> {
   if (kind === "artist") {
-    const row = await ctx.db
+    const rows = ctx.db
       .query("artists")
-      .withIndex("by_sync", (q) => q.eq("syncStatus", "stale"))
-      .first();
-    return row === null ? null : { table: "artists", row };
+      .withIndex("by_sync", (q) => q.eq("syncStatus", "stale"));
+    for await (const row of rows) {
+      if (!skip.has(row._id)) return { table: "artists", row };
+    }
+    return null;
   }
-  const row = await ctx.db
+  const rows = ctx.db
     .query("tracks")
-    .withIndex("by_sync", (q) => q.eq("syncStatus", "stale"))
-    .first();
-  return row === null ? null : { table: "tracks", row };
+    .withIndex("by_sync", (q) => q.eq("syncStatus", "stale"));
+  for await (const row of rows) {
+    if (!skip.has(row._id)) return { table: "tracks", row };
+  }
+  return null;
 }
 
 /** Patch a claimed row's sync columns in its own table. */

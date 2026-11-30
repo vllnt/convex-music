@@ -434,8 +434,11 @@ on a stale artist or track row can be called (each one needs credentials that
 and the refresh sweep stops picking it. Call `configure` for one of those
 providers, then import the row again (for example `importArtist` by
 `providerId`); a successful import sets it back to `synced` and clears the error.
-A row whose refresh imports all fail gets `syncStatus: "failed"` and
-`lastSyncError: "refresh failed: <import error>"` the same way.
+A row whose refresh imports all fail because the provider no longer has it
+(404, 410, "not found") gets `syncStatus: "failed"` and
+`lastSyncError: "refresh failed: <import error>"` the same way; after any other
+refresh failure it goes back to `stale` and is retried later (see
+[Limits and gotchas](#limits-and-gotchas)).
 
 Arguments of the wrong type, unknown fields, or an id from another table are
 rejected by Convex argument validation before the component runs.
@@ -496,10 +499,14 @@ rejected by Convex argument validation before the component runs.
   refresh overwrites the fields it imports, including values the host wrote with
   `upsertArtist` / `upsertTrack`. Only providers that need no credentials or
   were set up with `configure` are called; a row with none of them is marked
-  `failed` (see [Errors and fixes](#errors-and-fixes)), and so is a row whose
-  refresh imports all fail, for example an artist deleted upstream: its
-  `lastSyncError` is `refresh failed: <import error>`, and the sweep stops
-  picking it until an import succeeds. Imports and refreshes
+  `failed` (see [Errors and fixes](#errors-and-fixes)). When all refresh
+  imports of a row fail, its `lastSyncError` is `refresh failed: <import
+  error>`. If the provider no longer has it (404, 410, "not found"), the row is
+  marked `failed` and the sweep stops picking it until an import succeeds. Any
+  other failure (timeout, `5xx`, `429`, credentials) puts it back to `stale`
+  with `nextSyncAt` pushed out by 1 hour, 6 hours, then 24 hours
+  (`syncRetryCount` counts the tries), so it waits behind the other stale rows
+  and is tried again in a later sweep, at most once per sweep. Imports and refreshes
   each have a budget of 60 per hour. This freshness refresh covers only artists
   and tracks; albums and playlists update only through a source's `cadenceMs`, a
   manual import, or a host `upsertAlbum` / `upsertPlaylist` call.

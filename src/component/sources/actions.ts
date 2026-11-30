@@ -78,11 +78,13 @@ const SOURCE_IMPORTERS: Record<SourceTarget, SourceImporter> = {
  * `configure()` never stored) is marked `failed` with a `lastSyncError` by
  * `claimNextStale` and never retried by the sweep.
  *
- * `refreshed` counts rows claimed + dispatched, not necessarily re-synced: a row
- * whose providers all fail stays `running` (the imports record their own failure
- * but don't throw) until `recoverStuckSyncs` salvages it back to `stale` after the
- * lease — the lease doubles as the retry backoff. A persistently-failing row thus
- * retries slowly (lease-paced, rate-limited), never hot-loops.
+ * `refreshed` counts rows claimed + dispatched, not necessarily re-synced. When
+ * every import of a claimed row fails, `recordRefreshFailure` ends the claim:
+ * the row goes back to `stale` with `nextSyncAt` pushed out by 1 h, 6 h, then
+ * 24 h, so it waits behind the other stale rows and is not claimed again in the
+ * same sweep; when the provider no longer has the entity (404 / 410), the row is
+ * marked `failed` and not retried. `recoverStuckSyncs` only salvages a claim
+ * whose sweep crashed.
  */
 export const runRefresh = action({
   args: {
@@ -97,6 +99,9 @@ export const runRefresh = action({
     }
     const limit = args.limit ?? 10;
     let refreshed = 0;
+    // Rows this sweep already tried: a row put back to `stale` after a failure
+    // is not claimed again in the same sweep.
+    const tried: string[] = [];
     for (let i = 0; i < limit; i++) {
       // Separate refresh budget (distinct from the new-source import budget).
       const { ok } = await rateLimiter.limit(ctx, "refresh");
@@ -109,9 +114,11 @@ export const runRefresh = action({
       // salvages a lease whose holder crashed.
       const row = await ctx.runMutation(internal.sync.mutations.claimNextStale, {
         kind: args.kind,
+        skip: tried,
       });
       if (row === null) break;
       if (row.status === "capped") continue;
+      tried.push(row.id);
       const providers: ReadonlyArray<{ provider: Provider; providerId: string }> =
         row.providers;
       const outcomes = await Promise.all(
@@ -130,15 +137,13 @@ export const runRefresh = action({
               }),
         ),
       );
-      // Every import failed: mark the row `failed` now, so it is not left
-      // `running` and claimed first again on every sweep.
-      const failed = outcomes.filter((outcome) => outcome.status === "failed");
-      const [first] = failed;
-      if (first !== undefined && failed.length === outcomes.length) {
-        await ctx.runMutation(internal.sync.mutations.failRefresh, {
+      // Every import failed: record it now (back off, or `failed` when the
+      // provider no longer has the entity) instead of leaving the row `running`.
+      if (outcomes.every((outcome) => outcome.status === "failed")) {
+        await ctx.runMutation(internal.sync.mutations.recordRefreshFailure, {
           kind: args.kind,
           id: row.id,
-          requestId: first.requestId,
+          requestIds: outcomes.map((outcome) => outcome.requestId),
         });
       }
       refreshed += 1;

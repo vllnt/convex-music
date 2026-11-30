@@ -157,6 +157,7 @@ async function upsertArtistRecord(
     syncStatus: "synced" as const,
     lastSyncedAt: now,
     lastSyncError: undefined,
+    syncRetryCount: undefined,
     nextSyncAt: now + stalenessWindowMs(merged.popularity),
   };
   let artistId: Id<"artists">;
@@ -222,6 +223,7 @@ export const linkCreditedArtist = internalMutation({
           ...existing.providers,
           { provider: args.provider, providerId: args.externalId, genres: [] },
         ],
+        updatedAt: Date.now(),
       });
       await linkArtistProvider(
         ctx,
@@ -282,7 +284,10 @@ async function upsertTrackRecord(
     args.externalId,
     args.value,
   );
-  const artistIds = unionIds(existing?.artistIds ?? [], args.artistIds ?? []);
+  const artistIds = unionIds(
+    existing?.artistIds ?? [],
+    args.artistIds ?? [],
+  );
   const fields = {
     isrc,
     title: args.value.title,
@@ -292,6 +297,7 @@ async function upsertTrackRecord(
     syncStatus: "synced" as const,
     lastSyncedAt: now,
     lastSyncError: undefined,
+    syncRetryCount: undefined,
     nextSyncAt: now + stalenessWindowMs(merged.popularity),
   };
   let trackId: Id<"tracks">;
@@ -325,25 +331,17 @@ export const upsertTracks = internalMutation({
     ),
   },
   returns: v.array(
-    v.union(
-      v.object({ trackId: v.id("tracks") }),
-      v.object({ error: v.string() }),
-    ),
+    v.union(v.object({ trackId: v.id("tracks") }), v.object({ error: v.string() })),
   ),
   handler: async (ctx, args) => {
     if (args.tracks.length > UPSERT_TRACKS_BATCH) {
-      throw new Error(
-        `upsertTracks accepts at most ${String(UPSERT_TRACKS_BATCH)} tracks`,
-      );
+      throw new Error(`upsertTracks accepts at most ${String(UPSERT_TRACKS_BATCH)} tracks`);
     }
     const results: Array<{ trackId: Id<"tracks"> } | { error: string }> = [];
     for (const track of args.tracks) {
       try {
         results.push({
-          trackId: await upsertTrackRecord(ctx, {
-            provider: args.provider,
-            ...track,
-          }),
+          trackId: await upsertTrackRecord(ctx, { provider: args.provider, ...track }),
         });
       } catch (err) {
         results.push({ error: String(err).replace(/^Error: /, "") });

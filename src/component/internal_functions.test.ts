@@ -26,7 +26,7 @@ const workerFunctions: Record<string, Registered> = {
   "imports.actions.runAlbumImport": importActions.runAlbumImport,
   "sources.mutations.touchSource": sourceMutations.touchSource,
   "sync.mutations.claimNextStale": syncMutations.claimNextStale,
-  "sync.mutations.failRefresh": syncMutations.failRefresh,
+  "sync.mutations.recordRefreshFailure": syncMutations.recordRefreshFailure,
 };
 
 test.each(Object.entries(workerFunctions))("%s is internal", (_name, fn) => {
