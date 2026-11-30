@@ -57,3 +57,8 @@ export interface DeezerPlaylist {
 export interface DeezerList<T> {
   data: T[];
 }
+
+/** The error body Deezer sends with HTTP 200 (for example code 800, "no data", for an unknown id). */
+export interface DeezerError {
+  error: { type?: string; message?: string; code?: number };
+}

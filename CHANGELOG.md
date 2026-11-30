@@ -30,6 +30,16 @@ All notable changes to this project are documented here. The format is based on
   out by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries); the refresh only claims stale rows
   that are due, so it is not tried again before then. `markStale` with a future `now` makes the rows
   it marks due at once, so they are still refreshed by the next sweep.
+- Deezer: an unknown or removed id (Deezer answers HTTP 200 with its `800` "no data" error, not
+  a 404) now throws `deezer: <kind> "<id>" not found` from `getArtist`, `getTrack`, `getAlbum` and
+  `getPlaylist`, so a refresh marks the row `failed` instead of retrying it every day. An artist's
+  listed album that answers this way is skipped, as before, so `importArtist` with `tracks: "all"`
+  still stores the other albums' tracks. Other Deezer error answers are handled as before.
+- Spotify track lookups on a Development Mode app send one batch call (`GET /tracks?ids=`) per
+  lookup instead of one per 50 tracks: after the first chunk answers 403, the other chunks are not
+  sent and each track is looked up on its own.
+- Docs: the `markStale` row in `docs/API.md` says that a future `now` sets the marked rows'
+  `nextSyncAt` back to the current time.
 - Docs: the README Quick start imports the artist with `tracks: "none"` (Spotify's top-tracks
   endpoint is gone for Development Mode apps), the README lists the Spotify Development Mode
   limits, and `ROADMAP.md` shows the repo public and stable releases on npm.

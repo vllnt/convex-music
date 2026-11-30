@@ -360,6 +360,24 @@ describe("SpotifyProvider", () => {
     expect(urls.filter((url) => /\/tracks\/t\d/.test(url))).toHaveLength(2);
   });
 
+  it("getSeveralTracks stops calling the batch endpoint after its first 403", async () => {
+    const { provider, urls } = makeProvider(
+      [
+        { match: /\/tracks\?ids=/, status: 403, body: { error: { status: 403 } } },
+        {
+          match: /\/tracks\/t\d\?/,
+          body: { id: "t", name: "A", artists: [{ id: "a", name: "X" }], external_ids: { isrc: "ISRC00000001" } },
+        },
+      ],
+      { ...DEFAULT_SPOTIFY_CONFIG, batchSize: 2 },
+    );
+    const tracks = await provider.getSeveralTracks(["t1", "t2", "t3", "t4", "t5"]);
+    expect(tracks).toHaveLength(5);
+    // Three batch chunks; only the first is tried before the per-track fallback.
+    expect(urls.filter((url) => url.includes("/tracks?ids="))).toHaveLength(1);
+    expect(urls.filter((url) => /\/tracks\/t\d/.test(url))).toHaveLength(5);
+  });
+
   it("getSeveralTracks still throws other errors", async () => {
     const batchDenied = makeProvider([{ match: /\/tracks\?ids=/, status: 401, body: {} }]);
     await expect(batchDenied.provider.getSeveralTracks(["t1"])).rejects.toThrow(/spotify API error 401/);
