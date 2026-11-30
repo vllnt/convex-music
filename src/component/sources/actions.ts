@@ -114,27 +114,32 @@ export const runRefresh = action({
       if (row.status === "capped") continue;
       const providers: ReadonlyArray<{ provider: Provider; providerId: string }> =
         row.providers;
-      if (args.kind === "artist") {
-        await Promise.all(
-          providers.map((prov) =>
-            importArtistFlow(ctx, {
-              provider: prov.provider,
-              targetMode: "providerId",
-              providerId: prov.providerId,
-              mode: "refresh",
-            }),
-          ),
-        );
-      } else {
-        await Promise.all(
-          providers.map((prov) =>
-            importTrackFlow(ctx, {
-              provider: prov.provider,
-              providerId: prov.providerId,
-              mode: "refresh",
-            }),
-          ),
-        );
+      const outcomes = await Promise.all(
+        providers.map((prov) =>
+          args.kind === "artist"
+            ? importArtistFlow(ctx, {
+                provider: prov.provider,
+                targetMode: "providerId",
+                providerId: prov.providerId,
+                mode: "refresh",
+              })
+            : importTrackFlow(ctx, {
+                provider: prov.provider,
+                providerId: prov.providerId,
+                mode: "refresh",
+              }),
+        ),
+      );
+      // Every import failed: mark the row `failed` now, so it is not left
+      // `running` and claimed first again on every sweep.
+      const failed = outcomes.filter((outcome) => outcome.status === "failed");
+      const [first] = failed;
+      if (first !== undefined && failed.length === outcomes.length) {
+        await ctx.runMutation(internal.sync.mutations.failRefresh, {
+          kind: args.kind,
+          id: row.id,
+          requestId: first.requestId,
+        });
       }
       refreshed += 1;
     }

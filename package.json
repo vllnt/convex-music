@@ -1,6 +1,6 @@
 {
   "name": "@vllnt/convex-music",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "TypeScript Convex component for a cached music catalog: tracks, artists, albums and playlists from Spotify, Apple Music and Deezer, plus MusicBrainz artists.",
   "license": "MIT",
   "type": "module",

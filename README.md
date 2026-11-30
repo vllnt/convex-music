@@ -71,7 +71,8 @@ export const importArtist = action({
       provider: "spotify",
       targetMode: "name",
       name,
-      tracks: "top",
+      // "top" calls Spotify's top-tracks endpoint, which Development Mode apps lack.
+      tracks: "none",
     });
   },
 });
@@ -433,6 +434,8 @@ on a stale artist or track row can be called (each one needs credentials that
 and the refresh sweep stops picking it. Call `configure` for one of those
 providers, then import the row again (for example `importArtist` by
 `providerId`); a successful import sets it back to `synced` and clears the error.
+A row whose refresh imports all fail gets `syncStatus: "failed"` and
+`lastSyncError: "refresh failed: <import error>"` the same way.
 
 Arguments of the wrong type, unknown fields, or an id from another table are
 rejected by Convex argument validation before the component runs.
@@ -449,8 +452,22 @@ rejected by Convex argument validation before the component runs.
 - `put` without `ttlMs` never expires. A `ttlMs` of 0 or less writes an entry
   that is already expired.
 - Catalog tracks need an ISRC. Imports skip provider tracks without one.
-  Playlist and album imports first look those tracks up again in one batch
-  when the provider supports it (Spotify and Apple Music).
+  Artist, playlist and album imports first look those tracks up again in one
+  batch when the provider supports it (Spotify and Apple Music). Spotify album
+  tracks never carry an ISRC, so every Spotify album track is looked up.
+- Spotify apps in Development Mode (the default for a new app) lost some Web API
+  endpoints and fields in February 2026 (existing apps from 9 March 2026);
+  apps in Extended Quota Mode are not affected. For them:
+  - The batch track lookup (`GET /tracks?ids=`) answers 403, so the component
+    looks each track up with `GET /tracks/{id}`: one call per track instead of
+    one per 50, which uses more of the app's quota.
+  - Artist top tracks (`GET /artists/{id}/top-tracks`) are gone, so
+    `tracks: "top"` (and `withTracks`) imports the artist but no tracks; the
+    error is in the request's `resultSummary`. Use `tracks: "all"`.
+  - A playlist's tracks are sent only for playlists the signed-in user owns or
+    collaborates on. The component signs in with client credentials (no user),
+    so expect playlist metadata only: `importPlaylist` then stores no new
+    tracks, keeps the ones it already had, and sets `membershipComplete: false`.
 - Deezer's album track list and artist top tracks carry no ISRC, and Deezer has
   no batch lookup, so Deezer `importAlbum` and `importArtist` with
   `tracks: "top"` or `"all"` store the album or artist but import no tracks
@@ -479,7 +496,10 @@ rejected by Convex argument validation before the component runs.
   refresh overwrites the fields it imports, including values the host wrote with
   `upsertArtist` / `upsertTrack`. Only providers that need no credentials or
   were set up with `configure` are called; a row with none of them is marked
-  `failed` (see [Errors and fixes](#errors-and-fixes)). Imports and refreshes
+  `failed` (see [Errors and fixes](#errors-and-fixes)), and so is a row whose
+  refresh imports all fail, for example an artist deleted upstream: its
+  `lastSyncError` is `refresh failed: <import error>`, and the sweep stops
+  picking it until an import succeeds. Imports and refreshes
   each have a budget of 60 per hour. This freshness refresh covers only artists
   and tracks; albums and playlists update only through a source's `cadenceMs`, a
   manual import, or a host `upsertAlbum` / `upsertPlaylist` call.

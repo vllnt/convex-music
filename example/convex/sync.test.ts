@@ -151,7 +151,7 @@ test("listStale handles the track kind", async () => {
   expect(await t.query(api.example.listStale, { kind: "track" })).toHaveLength(1);
 });
 
-test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async () => {
+test("recoverStuckSyncs salvages rows left running by a re-sync that never finished", async () => {
   const t = await setup();
   await configureSpotify(t);
   stubFailingFetch();
@@ -161,8 +161,17 @@ test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async 
     value: { name: "X", genres: [] },
   });
   await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
-  // runRefresh leases the row `running`, then the re-import fails (the provider
-  // answers 404) -> the row is left stuck in `running`.
+  // An import of the same artist is already in flight, so runRefresh leases the
+  // row `running` and attaches to that import, which never finishes -> the row
+  // is left stuck in `running`.
+  const inFlight = {
+    requestType: "refresh",
+    targetMode: "providerId",
+    providerScope: "spotify",
+    provider: "spotify",
+    providerId: "a1",
+  } as const;
+  await t.mutation(api.example.createImportRequest, { entityType: "artist", ...inFlight });
   await t.action(api.example.runRefresh, { kind: "artist" });
   // within the lease -> not recovered
   expect(
@@ -191,6 +200,11 @@ test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async 
     kind: "track",
     now: Date.now() + YEAR_MS,
   });
+  await t.mutation(api.example.createImportRequest, {
+    entityType: "track",
+    ...inFlight,
+    providerId: "t1",
+  });
   await t.action(api.example.runRefresh, { kind: "track" });
   expect(
     await t.mutation(api.example.recoverStuckSyncs, {
@@ -203,6 +217,27 @@ test("recoverStuckSyncs salvages rows left running by a crashed re-sync", async 
   expect(
     await t.mutation(api.example.recoverStuckSyncs, { kind: "track" }),
   ).toBe(0);
+});
+
+test("a row whose refresh fails is marked failed and does not starve other stale rows", async () => {
+  const t = await setup();
+  await configureSpotify(t);
+  const goneId = await t.mutation(api.example.upsertArtist, { provider: "spotify", externalId: "gone", value: { name: "Gone", genres: [] } });
+  const aliveId = await t.mutation(api.example.upsertArtist, { provider: "spotify", externalId: "alive", value: { name: "Alive", genres: [] } });
+  await t.mutation(api.example.markStale, { kind: "artist", now: Date.now() + YEAR_MS });
+  // Spotify answers 404 for "gone" (deleted upstream) and the artist for "alive".
+  stubSpotifyArtist("alive");
+  // Three sweeps with room for one row each, with the hourly recover between them.
+  for (let sweep = 1; sweep <= 3; sweep++) {
+    await t.action(api.example.runRefresh, { kind: "artist", limit: 1 });
+    await t.mutation(api.example.recoverStuckSyncs, { kind: "artist", now: Date.now() + sweep * 3_600_000 });
+  }
+  expect((await t.query(api.example.getArtist, { id: aliveId }))?.syncStatus).toBe("synced");
+  const gone = await t.query(api.example.getArtist, { id: goneId });
+  expect(gone?.syncStatus).toBe("failed");
+  expect(gone?.lastSyncError).toMatch(/^refresh failed: .*spotify API error 404/);
+  // Only one failed import: the failed row is not claimed again.
+  expect(await t.query(api.example.listImportRequests, { status: "failed" })).toHaveLength(1);
 });
 
 const TOKEN_ROUTE = /accounts\.spotify\.com\/api\/token/;
@@ -396,7 +431,9 @@ test("the claim cap does not end the sweep: a refreshable row after 25 unrefresh
 
   expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 1 });
   expect(await t.query(api.example.listStale, { kind: "artist" })).toHaveLength(0);
-  expect((await t.query(api.example.getArtist, { id: musicbrainz }))?.syncStatus).toBe(
-    "running",
-  );
+  // It was claimed and its re-import attempted (the stubbed provider fails it).
+  expect(await t.query(api.example.getArtist, { id: musicbrainz })).toMatchObject({
+    syncStatus: "failed",
+    lastSyncError: expect.stringMatching(/^refresh failed: /),
+  });
 });

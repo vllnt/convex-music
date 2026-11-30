@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - Unreleased
+
+### Fixed
+
+- Spotify playlists: the track list is read from `items` / `item`, the names Spotify uses since
+  February 2026 (Development Mode apps), as well as the older `tracks` / `track`. A playlist
+  answer with no track list (Spotify sends only metadata for playlists the user does not own) is
+  stored as partial (`membershipComplete: false`, earlier tracks kept) instead of an empty,
+  complete playlist.
+- Spotify track lookups: when the batch `GET /tracks?ids=` answers 403 (removed for Development
+  Mode apps), each track is looked up with `GET /tracks/{id}`, so `importAlbum`, album sources
+  and playlist lookups no longer fail with a Spotify 403.
+- `importArtist` with `tracks: "all"` (or `"top"`) now looks up tracks that have no ISRC, like
+  album and playlist imports do. Spotify album tracks never carry one, so Spotify artist imports
+  stored no tracks. The tracks also list their other credited artists after the imported artist.
+- Importing a track, album or playlist no longer overwrites its credited artists: an artist
+  already in the catalog keeps its per-provider image, url, popularity and genres and its sync
+  fields. A credited artist is only created when missing, or given a provider entry it lacks.
+- A refresh whose imports all fail (for example an artist deleted upstream) now marks the row
+  `syncStatus: "failed"` with `lastSyncError: "refresh failed: <error>"`. Before, the row stayed
+  `running`, went back to `stale` first in line, and a few such rows took every refresh sweep.
+- Docs: the README Quick start imports the artist with `tracks: "none"` (Spotify's top-tracks
+  endpoint is gone for Development Mode apps), the README lists the Spotify Development Mode
+  limits, and `ROADMAP.md` shows the repo public and stable releases on npm.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

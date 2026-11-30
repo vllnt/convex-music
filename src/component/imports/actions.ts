@@ -70,13 +70,16 @@ async function runOrDedupe(
  * Promote a list of provider tracks into the catalog: keep the ISRC-bearing
  * ones, recover ISRC-less ones via the adapter's batch fetch when supported
  * (else drop them), and upsert each track + its credited artists. Returns the
- * unified track ids. Shared by the playlist + album import traversals.
+ * unified track ids. Shared by the artist, playlist + album import traversals;
+ * an artist import passes its artist as `leadArtistId`, which every track then
+ * lists first.
  */
 async function promoteTracks(
   ctx: ActionCtx,
   prov: Provider,
   adapter: MusicProvider,
   tracks: ProviderTrack[],
+  leadArtistId?: Id<"artists">,
 ): Promise<Array<Id<"tracks">>> {
   const promotable = tracks.filter((track) => track.value.isrc !== undefined);
   const needsEnrich = tracks.filter((track) => track.value.isrc === undefined);
@@ -94,10 +97,21 @@ async function promoteTracks(
     async (track) => ({
       externalId: track.externalId,
       value: track.value,
-      artistIds: await upsertCreditedArtists(ctx, prov, track.value.artists),
+      artistIds: withLead(
+        leadArtistId,
+        await upsertCreditedArtists(ctx, prov, track.value.artists),
+      ),
     }),
   );
   return await upsertTracksBatched(ctx, prov, withArtists);
+}
+
+/** Put `lead` first in `ids`, once. */
+function withLead(
+  lead: Id<"artists"> | undefined,
+  ids: Array<Id<"artists">>,
+): Array<Id<"artists">> {
+  return lead === undefined ? ids : [lead, ...ids.filter((id) => id !== lead)];
 }
 
 /**
@@ -167,19 +181,16 @@ async function runArtistImportFlow(
               )
             : await adapter.getArtistTopTracks(externalId);
         await heartbeat(ctx, args.requestId);
-        const promotable = fetched.filter(
-          (track) => track.value.isrc !== undefined,
-        );
-        await upsertTracksBatched(
+        // Album tracks carry no ISRC on some providers (Spotify), so they are
+        // looked up like album and playlist tracks before they can be stored.
+        const trackIds = await promoteTracks(
           ctx,
           args.provider,
-          promotable.map((track) => ({
-            externalId: track.externalId,
-            value: track.value,
-            artistIds: [artistId],
-          })),
+          adapter,
+          fetched,
+          artistId,
         );
-        trackCount = promotable.length;
+        trackCount = trackIds.length;
       } catch (err) {
         tracksError = String(err);
       }

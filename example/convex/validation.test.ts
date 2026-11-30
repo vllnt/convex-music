@@ -231,6 +231,16 @@ test("list queries and recoverStuckSyncs still accept limit 0", async () => {
   });
   await t.mutation(api.example.markStale, { kind: "artist", now: future });
   vi.stubGlobal("fetch", () => Promise.resolve(new Response("{}", { status: 404 })));
+  // An import of the same artist is in flight, so the refresh leaves the row
+  // `running` for recoverStuckSyncs to find.
+  await t.mutation(api.example.createImportRequest, {
+    entityType: "artist",
+    requestType: "refresh",
+    targetMode: "providerId",
+    providerScope: "spotify",
+    provider: "spotify",
+    providerId: "a1",
+  });
   expect(await t.action(api.example.runRefresh, { kind: "artist" })).toEqual({ refreshed: 1 });
   expect(await t.query(api.example.listStale, { kind: "track" })).toHaveLength(1);
   expect(

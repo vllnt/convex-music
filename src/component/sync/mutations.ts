@@ -114,6 +114,7 @@ export const claimNextStale = internalMutation({
     v.null(),
     v.object({
       status: v.literal("claimed"),
+      id: v.string(),
       providers: v.array(v.object({ provider, providerId: v.string() })),
     }),
     v.object({ status: v.literal("capped") }),
@@ -146,9 +147,47 @@ export const claimNextStale = internalMutation({
       await patchSync(ctx, stale, { syncStatus: "running", updatedAt: now });
       // Only the callable providers are refreshed, so an unconfigured one never
       // records a failed import each sweep.
-      return { status: "claimed" as const, providers: ready };
+      return { status: "claimed" as const, id: stale.row._id, providers: ready };
     }
     return { status: "capped" as const };
+  },
+});
+
+/**
+ * End a claimed refresh whose imports all failed: mark the row `failed` with
+ * the import's error, so the refresh sweep stops picking it (as for a row with
+ * no callable provider). Left `running`, `recoverStuckSyncs` would put it back
+ * first in line, and a few rows that always fail (deleted upstream) would take
+ * every sweep. A row that is no longer `running` is left alone; a later
+ * successful import sets it back to `synced`.
+ */
+export const failRefresh = internalMutation({
+  args: {
+    kind: v.union(v.literal("artist"), v.literal("track")),
+    /** The row `claimNextStale` claimed. */
+    id: v.string(),
+    /** The failed import request, whose `errorSummary` becomes `lastSyncError`. */
+    requestId: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const requestId = ctx.db.normalizeId("importRequests", args.requestId);
+    const request = requestId === null ? null : await ctx.db.get("importRequests", requestId);
+    const fields = {
+      syncStatus: "failed" as const,
+      lastSyncError: `refresh failed: ${request?.errorSummary ?? "import request not found"}`,
+      updatedAt: Date.now(),
+    };
+    if (args.kind === "artist") {
+      const id = ctx.db.normalizeId("artists", args.id);
+      const row = id === null ? null : await ctx.db.get("artists", id);
+      if (row?.syncStatus === "running") await ctx.db.patch("artists", row._id, fields);
+      return null;
+    }
+    const id = ctx.db.normalizeId("tracks", args.id);
+    const row = id === null ? null : await ctx.db.get("tracks", id);
+    if (row?.syncStatus === "running") await ctx.db.patch("tracks", row._id, fields);
+    return null;
   },
 });
 

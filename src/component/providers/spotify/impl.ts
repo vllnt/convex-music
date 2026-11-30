@@ -11,6 +11,7 @@ import {
   type FetchDeps,
   type RetryConfig,
   defaultFetchDeps,
+  ProviderHttpError,
   fetchJson,
   mapWithConcurrency,
 } from "../fetch.js";
@@ -137,17 +138,24 @@ export class SpotifyProvider implements MusicProvider {
       `/playlists/${encodeURIComponent(externalId)}`,
       { market: this.cfg.market },
     );
+    // Development Mode apps get `items` / `item` (February 2026); Extended Quota
+    // Mode apps may still get the deprecated `tracks` / `track`.
+    const page = raw.items ?? raw.tracks;
     const tracks: ProviderTrack[] = [];
-    for (const item of raw.tracks?.items ?? []) {
-      if (item.track !== null) tracks.push(this.toTrack(item.track));
+    for (const entry of page?.items ?? []) {
+      const track = entry.item ?? entry.track;
+      if (track != null) tracks.push(this.toTrack(track));
     }
     return {
       externalId: raw.id,
       value: mapPlaylist(raw),
       tracks,
+      // No item list at all means Spotify sent metadata only (a playlist the
+      // user does not own, for a Development Mode app): the membership is unknown.
       isPartial:
-        raw.tracks?.next != null ||
-        (raw.tracks?.total !== undefined && raw.tracks.total > raw.tracks.items.length),
+        page === undefined ||
+        page.next != null ||
+        (page.total !== undefined && page.total > page.items.length),
     };
   }
 
@@ -214,7 +222,34 @@ export class SpotifyProvider implements MusicProvider {
     return (raw.tracks?.items ?? []).map((track) => this.toTrack(track));
   }
 
+  /**
+   * Batch track lookup (`GET /tracks?ids=`). Spotify removed that endpoint for
+   * Development Mode apps in February 2026 (it answers 403), so on a 403 this
+   * falls back to one `GET /tracks/{id}` per id; an id that answers 404 is
+   * skipped, like a `null` in the batch answer.
+   */
   async getSeveralTracks(externalIds: string[]): Promise<ProviderTrack[]> {
+    try {
+      return await this.getSeveralTracksBatch(externalIds);
+    } catch (err) {
+      if (!isHttpStatus(err, 403)) throw err;
+    }
+    const found = await mapWithConcurrency(
+      externalIds,
+      this.cfg.albumConcurrency,
+      async (id) => {
+        try {
+          return await this.getTrack(id);
+        } catch (err) {
+          if (isHttpStatus(err, 404)) return null;
+          throw err;
+        }
+      },
+    );
+    return found.filter((track) => track !== null);
+  }
+
+  private async getSeveralTracksBatch(externalIds: string[]): Promise<ProviderTrack[]> {
     const chunks: string[][] = [];
     for (let i = 0; i < externalIds.length; i += this.cfg.batchSize) {
       chunks.push(externalIds.slice(i, i + this.cfg.batchSize));
@@ -236,4 +271,8 @@ export class SpotifyProvider implements MusicProvider {
     }
     return out;
   }
+}
+
+function isHttpStatus(err: unknown, status: number): boolean {
+  return err instanceof ProviderHttpError && err.status === status;
 }

@@ -4,7 +4,7 @@
  * unified catalog, bounded so a large credit list never opens unbounded mutations.
  */
 
-import { api, internal } from "../_generated/api.js";
+import { internal } from "../_generated/api.js";
 import type { Id } from "../_generated/dataModel.js";
 import type { ActionCtx } from "../_generated/server.js";
 import type { ArtistRef } from "../../client/types.js";
@@ -24,8 +24,10 @@ export function hasExternalId(
 }
 
 /**
- * Upsert the credited artists that carry a provider id, bounded so a big credit
- * list never opens unbounded mutations. Returns the resolved catalog artist ids.
+ * Link the credited artists that carry a provider id to their catalog rows,
+ * creating missing ones, bounded so a big credit list never opens unbounded
+ * mutations. An artist already in the catalog is not overwritten (see
+ * `linkCreditedArtist`). Returns the resolved catalog artist ids.
  */
 export async function upsertCreditedArtists(
   ctx: ActionCtx,
@@ -33,10 +35,10 @@ export async function upsertCreditedArtists(
   refs: readonly ArtistRef[],
 ): Promise<Array<Id<"artists">>> {
   return mapWithConcurrency(refs.filter(hasExternalId), IMPORT_CONCURRENCY, (ref) =>
-    ctx.runMutation(api.catalog.mutations.upsertArtist, {
+    ctx.runMutation(internal.catalog.mutations.linkCreditedArtist, {
       provider: prov,
       externalId: ref.externalId,
-      value: { name: ref.name, genres: [] },
+      name: ref.name,
     }),
   );
 }
