@@ -240,7 +240,7 @@ test("a row whose refresh fails is marked failed and does not starve other stale
   expect(await t.query(api.example.listImportRequests, { status: "failed" })).toHaveLength(1);
 });
 
-test("a row whose refresh fails for a temporary reason is retried in a later sweep, after the other stale rows", async () => {
+test("a row whose refresh fails for a temporary reason waits out its backoff, then is retried", async () => {
   const t = await setup();
   await configureSpotify(t);
   const flakyId = await t.mutation(api.example.upsertArtist, { provider: "spotify", externalId: "flaky", value: { name: "Flaky", genres: [] } });
@@ -269,12 +269,17 @@ test("a row whose refresh fails for a temporary reason is retried in a later swe
     const flaky = await t.query(api.example.getArtist, { id: flakyId });
     expect(flaky).toMatchObject({ syncStatus: "stale", syncRetryCount: 1 });
     expect(flaky?.lastSyncError).toMatch(/^refresh failed: .*spotify API error 503/);
-    // Sweep 2: the backed-off row waits behind "alive".
-    await t.action(api.example.runRefresh, { kind: "artist", limit: 1 });
-    expect((await t.query(api.example.getArtist, { id: aliveId }))?.syncStatus).toBe("synced");
-    // Sweep 3 tries "flaky" again; Spotify is back, so it is synced and the error cleared.
+    // Sweep 2 refreshes "alive"; the backed-off row is not due for an hour.
     flakyUp = true;
-    await t.action(api.example.runRefresh, { kind: "artist", limit: 5 });
+    expect(await t.action(api.example.runRefresh, { kind: "artist", limit: 5 })).toEqual({ refreshed: 1 });
+    expect((await t.query(api.example.getArtist, { id: aliveId }))?.syncStatus).toBe("synced");
+    expect(await t.query(api.example.getArtist, { id: flakyId })).toMatchObject({ syncStatus: "stale" });
+    // 59 minutes later it is still not claimed.
+    vi.setSystemTime(Date.now() + 59 * 60 * 1000);
+    expect(await t.action(api.example.runRefresh, { kind: "artist", limit: 5 })).toEqual({ refreshed: 0 });
+    // After the hour it is claimed; Spotify is back, so it is synced and the error cleared.
+    vi.setSystemTime(Date.now() + 2 * 60 * 1000);
+    expect(await t.action(api.example.runRefresh, { kind: "artist", limit: 5 })).toEqual({ refreshed: 1 });
     const synced = await t.query(api.example.getArtist, { id: flakyId });
     expect(synced).toMatchObject({ syncStatus: "synced" });
     expect(synced?.lastSyncError).toBeUndefined();
@@ -284,7 +289,7 @@ test("a row whose refresh fails for a temporary reason is retried in a later swe
   }
 });
 
-test("a failing row is claimed once per sweep, however large the sweep", async () => {
+test("a row backed off after a failure is not claimed again in the same sweep", async () => {
   const t = await setup();
   await configureSpotify(t);
   await t.mutation(api.example.upsertArtist, { provider: "spotify", externalId: "a1", value: { name: "X", genres: [] } });

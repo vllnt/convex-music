@@ -103,13 +103,14 @@ test("recordRefreshFailure backs off temporary failures and fails rows the provi
   expect((await t.run((ctx) => ctx.db.get("tracks", ids.track)))?.syncStatus).toBe("failed");
 });
 
-test("claimNextStale passes over the rows in skip", async () => {
+test("claimNextStale takes only stale rows that are due", async () => {
   const t = convexTest(schema, modules);
-  const row = { genres: [], providers: [], updatedAt: 0, nextSyncAt: 0, syncStatus: "stale" as const };
+  const now = Date.now();
+  const row = { genres: [], providers: [], updatedAt: 0, syncStatus: "stale" as const };
   const track = await t.run((ctx) =>
-    ctx.db.insert("tracks", { ...row, title: "T", isrc: "GBDUW0000001", artistIds: [] }),
+    ctx.db.insert("tracks", { ...row, nextSyncAt: now + 60_000, title: "T", isrc: "GBDUW0000001", artistIds: [] }),
   );
-  expect(await t.mutation(internal.sync.mutations.claimNextStale, { kind: "track", skip: [track] })).toBeNull();
-  // Skipped, so not even marked unrefreshable.
+  expect(await t.mutation(internal.sync.mutations.claimNextStale, { kind: "track" })).toBeNull();
+  // Not due, so not even marked unrefreshable.
   expect((await t.run((ctx) => ctx.db.get("tracks", track)))?.syncStatus).toBe("stale");
 });

@@ -27,8 +27,9 @@ All notable changes to this project are documented here. The format is based on
   upstream) took every refresh sweep. Now the row records `lastSyncError: "refresh failed: <error>"`;
   if the provider no longer has it (404, 410, "not found") it is marked `syncStatus: "failed"`,
   otherwise (timeout, `5xx`, `429`, credentials) it goes back to `stale` with `nextSyncAt` pushed
-  out by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries), behind the other stale rows. A
-  sweep claims a row at most once.
+  out by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries); the refresh only claims stale rows
+  that are due, so it is not tried again before then. `markStale` with a future `now` makes the rows
+  it marks due at once, so they are still refreshed by the next sweep.
 - Docs: the README Quick start imports the artist with `tracks: "none"` (Spotify's top-tracks
   endpoint is gone for Development Mode apps), the README lists the Spotify Development Mode
   limits, and `ROADMAP.md` shows the repo public and stable releases on npm.

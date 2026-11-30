@@ -621,7 +621,8 @@ Sync fields on every catalog row: `syncStatus?` (`pending`, `running`,
 needs credentials `configure` never stored), or when all of its refresh imports
 fail because the provider no longer has it (`refresh failed: <import error>`);
 after any other refresh failure it goes back to `stale` with `lastSyncError`,
-`syncRetryCount` + 1 and `nextSyncAt` pushed out by 1 h, 6 h, then 24 h. A
+`syncRetryCount` + 1 and `nextSyncAt` pushed out by 1 h, 6 h, then 24 h; the
+refresh claims only stale rows whose `nextSyncAt` has passed. A
 later successful import or
 upsert sets it back to `synced` and clears `lastSyncError` and `syncRetryCount`. The refresh opt-in
 lives in the component's one-row `settings` table (`refreshEnabled: boolean`);

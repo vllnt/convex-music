@@ -505,8 +505,8 @@ rejected by Convex argument validation before the component runs.
   marked `failed` and the sweep stops picking it until an import succeeds. Any
   other failure (timeout, `5xx`, `429`, credentials) puts it back to `stale`
   with `nextSyncAt` pushed out by 1 hour, 6 hours, then 24 hours
-  (`syncRetryCount` counts the tries), so it waits behind the other stale rows
-  and is tried again in a later sweep, at most once per sweep. Imports and refreshes
+  (`syncRetryCount` counts the tries), and the refresh does not try it again
+  before then. Imports and refreshes
   each have a budget of 60 per hour. This freshness refresh covers only artists
   and tracks; albums and playlists update only through a source's `cadenceMs`, a
   manual import, or a host `upsertAlbum` / `upsertPlaylist` call.

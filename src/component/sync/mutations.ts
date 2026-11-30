@@ -39,6 +39,9 @@ export const markStale = mutation({
     }
     // Opt-in: without `setRefreshEnabled(true)` nothing is ever flagged stale.
     if (!(await readRefreshEnabled(ctx))) return 0;
+    // The refresh only claims stale rows that are due (`nextSyncAt` <= now), so
+    // a row marked stale by a future `now` is made due now.
+    const dueBy = Date.now();
     if (args.kind === "artist") {
       const rows = await ctx.db
         .query("artists")
@@ -51,6 +54,7 @@ export const markStale = mutation({
           ctx.db.patch("artists", row._id, {
             syncStatus: "stale",
             updatedAt: at,
+            nextSyncAt: Math.min(row.nextSyncAt, dueBy),
           }),
         ),
       );
@@ -74,6 +78,7 @@ export const markStale = mutation({
         ctx.db.patch("tracks", row._id, {
           syncStatus: "stale",
           updatedAt: at,
+          nextSyncAt: Math.min(row.nextSyncAt, dueBy),
         }),
       ),
     );
@@ -92,8 +97,8 @@ export const markStale = mutation({
 const DEFAULT_SYNC_LEASE_MS = 10 * 60 * 1000;
 
 /**
- * Atomically claim the next `stale` catalog row of a kind for re-sync: find one
- * stale row via the index and flip it to `running` in the SAME transaction. The
+ * Atomically claim the next due `stale` catalog row of a kind (`nextSyncAt` at or
+ * before now) for re-sync: find one stale row via the index and flip it to `running` in the SAME transaction. The
  * find + claim are one mutation, so two concurrent refresh sweeps can never both
  * take the same row — Convex serializes the conflicting patch and the loser
  * re-reads (the row is now `running`, no longer `stale`) and moves on. Returns
@@ -109,11 +114,7 @@ const DEFAULT_SYNC_LEASE_MS = 10 * 60 * 1000;
  * action/mutation boundaries.
  */
 export const claimNextStale = internalMutation({
-  args: {
-    kind: v.union(v.literal("artist"), v.literal("track")),
-    /** Row ids this sweep already refreshed; they are not claimed again. */
-    skip: v.optional(v.array(v.string())),
-  },
+  args: { kind: v.union(v.literal("artist"), v.literal("track")) },
   returns: v.union(
     v.null(),
     v.object({
@@ -126,7 +127,7 @@ export const claimNextStale = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
     for (let marked = 0; marked < MAX_UNREFRESHABLE_PER_CLAIM; marked++) {
-      const stale = await nextStale(ctx, args.kind, new Set(args.skip));
+      const stale = await nextStale(ctx, args.kind, now);
       if (stale === null) return null;
       const ready: Array<{ provider: Provider; providerId: string }> = [];
       for (const entry of stale.row.providers) {
@@ -177,8 +178,8 @@ const PERMANENT_REFRESH_ERROR = /API error (?:404|410)\b|" not found$/;
  * the provider no longer has the entity (404 / 410, "not found"), the row is
  * marked `failed` and the sweep stops picking it. Any other failure (timeout,
  * 5xx, 429, credentials) puts it back to `stale` with `nextSyncAt` pushed out
- * by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries), so it moves
- * behind the other stale rows and is tried again later. Both record
+ * by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries); `claimNextStale`
+ * only takes due rows, so it is not tried again before then. Both record
  * `lastSyncError: "refresh failed: <errors>"`. A row that is no longer
  * `running` is left alone; a later successful import sets it back to `synced`.
  */
@@ -260,30 +261,27 @@ type StaleRow =
   | { table: "tracks"; row: Doc<"tracks"> };
 
 /**
- * The oldest `stale` row of a kind (by the `by_sync` index) whose id is not in
- * `skip`, or `null`. Reads at most `skip.size + 1` rows.
+ * The oldest due `stale` row of a kind (by the `by_sync` index: `nextSyncAt` at
+ * or before `now`), or `null`. A row backed off after a failed refresh is not
+ * due until its `nextSyncAt`.
  */
 async function nextStale(
   ctx: MutationCtx,
   kind: "artist" | "track",
-  skip: ReadonlySet<string>,
+  now: number,
 ): Promise<StaleRow | null> {
   if (kind === "artist") {
-    const rows = ctx.db
+    const row = await ctx.db
       .query("artists")
-      .withIndex("by_sync", (q) => q.eq("syncStatus", "stale"));
-    for await (const row of rows) {
-      if (!skip.has(row._id)) return { table: "artists", row };
-    }
-    return null;
+      .withIndex("by_sync", (q) => q.eq("syncStatus", "stale").lte("nextSyncAt", now))
+      .first();
+    return row === null ? null : { table: "artists", row };
   }
-  const rows = ctx.db
+  const row = await ctx.db
     .query("tracks")
-    .withIndex("by_sync", (q) => q.eq("syncStatus", "stale"));
-  for await (const row of rows) {
-    if (!skip.has(row._id)) return { table: "tracks", row };
-  }
-  return null;
+    .withIndex("by_sync", (q) => q.eq("syncStatus", "stale").lte("nextSyncAt", now))
+    .first();
+  return row === null ? null : { table: "tracks", row };
 }
 
 /** Patch a claimed row's sync columns in its own table. */
