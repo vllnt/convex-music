@@ -38,6 +38,28 @@ All notable changes to this project are documented here. The format is based on
   out by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries); the refresh only claims stale rows
   that are due, so it is not tried again before then. `markStale` with a future `now` makes the rows
   it marks due at once, so they are still refreshed by the next sweep.
+- A refresh whose import completes but writes another row (for example Spotify answers
+  `GET /tracks/{id}` with a relinked track that has a new id and a new ISRC, or an artist answer
+  with a new id and name) no longer leaves the claimed row `running`. Before, the recover cron put
+  it back to `stale` with its old `nextSyncAt`, so it was claimed first on every sweep and 10 such
+  rows blocked every other stale row. Now the claimed row goes back to `synced` with its next
+  refresh one freshness window away. A refresh that attaches to an import still in flight keeps
+  its lease as before.
+- The auto-import sweep no longer stops when 100 or more one-shot sources (no `cadenceMs`) have
+  been imported. It read the first 100 enabled sources by `lastImportedAt`, and an imported
+  one-shot source keeps its old time but is never due again, so 100 of them filled that window
+  and no source with a `cadenceMs` was imported again. The sweep and its hourly cron check still
+  read that window, so a run never finds fewer due sources than before, and also read sources
+  with a `cadenceMs` through a new index that skips imported one-shot sources, so those no longer
+  block the window. The order is unchanged (never imported first, then oldest `lastImportedAt`)
+  and reads stay bounded at about 200 rows. With many different `cadenceMs` values, a due source
+  past the second read's budget of about 100 rows is found only once it is among the first 100
+  enabled sources, as before. No stored field, `enabled` value or return shape changes.
+- Schema: a new `sources` index, `by_enabled_cadence` (`enabled`, `cadenceMs`,
+  `lastImportedAt`), on existing fields. The next deploy builds it. The `sources` table is small,
+  so no large-index prompt is expected; if `npx convex deploy` does ask (newer CLI versions ask
+  before building an index on a large table), confirm it, or pass `--skip-large-indexes-check` in
+  CI.
 - `importArtist` with `tracks: "top"` or `"all"`: when the ISRC lookup for tracks that have none
   fails (for example a Spotify `5xx` after retries), the tracks that already have an ISRC are still
   stored, as in 0.2.0, and the lookup error is reported as `tracks partial: <error>` in the

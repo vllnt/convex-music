@@ -115,3 +115,26 @@ test("claimNextStale takes only stale rows that are due", async () => {
   // Not due, so not even marked unrefreshable.
   expect((await t.run((ctx) => ctx.db.get("tracks", track)))?.syncStatus).toBe("stale");
 });
+
+test("endRefreshClaim sets a still-running row synced and leaves other rows alone", async () => {
+  const t = convexTest(schema, modules);
+  const base = { isrc: "USAAA0000001", artistIds: [], genres: [], providers: [], updatedAt: 0, nextSyncAt: 0 };
+  const ids = await t.run(async (ctx) => ({
+    running: await ctx.db.insert("tracks", { ...base, title: "Run", syncStatus: "running", syncRetryCount: 2 }),
+    synced: await ctx.db.insert("tracks", { ...base, title: "Done", syncStatus: "synced" }),
+  }));
+  const end = (kind: "artist" | "track", id: string) =>
+    t.mutation(internal.sync.mutations.endRefreshClaim, { kind, id });
+
+  await end("track", ids.running);
+  await end("track", ids.synced);
+  // An id from the other table (or not an id at all) is ignored.
+  await end("artist", ids.running);
+  await end("track", "not-an-id");
+
+  const running = await t.run((ctx) => ctx.db.get("tracks", ids.running));
+  expect(running).toMatchObject({ syncStatus: "synced" });
+  expect(running?.syncRetryCount).toBeUndefined();
+  expect(running?.nextSyncAt).toBeGreaterThan(Date.now());
+  expect((await t.run((ctx) => ctx.db.get("tracks", ids.synced)))?.nextSyncAt).toBe(0);
+});

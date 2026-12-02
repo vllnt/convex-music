@@ -507,13 +507,24 @@ rejected by Convex argument validation before the component runs.
   other failure (timeout, `5xx`, `429`, credentials) puts it back to `stale`
   with `nextSyncAt` pushed out by 1 hour, 6 hours, then 24 hours
   (`syncRetryCount` counts the tries), and the refresh does not try it again
-  before then. Imports and refreshes
+  before then. When a refresh import completes but writes another row (for
+  example Spotify answers with a relinked track: a new id and a new ISRC), the
+  claimed row goes back to `synced` and is refreshed again after its freshness
+  window; its own fields are not updated. Imports and refreshes
   each have a budget of 60 per hour. This freshness refresh covers only artists
   and tracks; albums and playlists update only through a source's `cadenceMs`, a
   manual import, or a host `upsertAlbum` / `upsertPlaylist` call.
-- The auto-import sweep reads the first 100 enabled sources and takes at most
-  10 due ones per hourly run, in index order: never-imported sources first
-  (oldest created first), then imported sources by oldest `lastImportedAt`.
+- The auto-import sweep takes at most 10 due enabled sources per hourly run:
+  never-imported sources first (oldest created first), then imported sources
+  whose `cadenceMs` has passed, by oldest `lastImportedAt`. It looks at the
+  first 100 enabled sources in that order (as earlier versions did), so it never
+  finds fewer due sources than before. It also reads sources with a `cadenceMs`
+  through their own index, which skips imported sources without `cadenceMs`, so
+  any number of those no longer keep a due recurring source out. That second
+  read is bounded at about 100 rows: one per `cadenceMs` value, smallest first,
+  plus up to 10 due rows of each. With many different `cadenceMs` values (for
+  example a per-source jitter), a due source past that budget is found only
+  once it is among the first 100 enabled sources, as in earlier versions.
   Sources without `provider` are skipped but never marked imported, so they
   stay first in that order and take up the slots: 10 of them block every other
   source except never-imported ones created before them. A source is

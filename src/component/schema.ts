@@ -89,5 +89,8 @@ export default defineSchema({
 
   sources: defineTable(sourceFields)
     .index("by_enabled", ["enabled", "lastImportedAt"])
+    // Recurring sources by cadence, then last import: the sweep reads only the
+    // ones that can be due (an imported source without `cadenceMs` never is).
+    .index("by_enabled_cadence", ["enabled", "cadenceMs", "lastImportedAt"])
     .index("by_kind", ["kind"]),
 });

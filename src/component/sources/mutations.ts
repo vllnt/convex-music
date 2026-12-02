@@ -4,6 +4,7 @@ import type { Doc } from "../_generated/dataModel.js";
 import { internalMutation, mutation } from "../_generated/server.js";
 import { assertCadence, assertNonEmpty } from "../guards.js";
 import { importEntityType, importTargetMode, provider } from "../validators.js";
+import { dueSources } from "./queries.js";
 
 /**
  * The `kind:by` source targets the auto-import sweep can import. The sweep's
@@ -108,22 +109,11 @@ export const touchSource = internalMutation({
   },
 });
 
-export function isDue(source: Doc<"sources">, now: number): boolean {
-  if (source.lastImportedAt === undefined) return true;
-  if (source.cadenceMs === undefined) return false;
-  return now - source.lastImportedAt > source.cadenceMs;
-}
-
 export const kickAutoImport = internalMutation({
   args: {},
   returns: v.boolean(),
   handler: async (ctx) => {
-    const now = Date.now();
-    const sources = await ctx.db
-      .query("sources")
-      .withIndex("by_enabled", (q) => q.eq("enabled", true))
-      .take(100);
-    if (!sources.some((source) => isDue(source, now))) {
+    if ((await dueSources(ctx.db, Date.now(), 1)).length === 0) {
       return false;
     }
     await ctx.scheduler.runAfter(0, api.sources.actions.runAutoImport, {});
