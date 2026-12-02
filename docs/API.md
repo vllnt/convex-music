@@ -789,31 +789,31 @@ Call these from your own host functions with `ctx.runQuery`,
 | `sync.mutations.recoverStuckSyncs`  | mutation | `{ kind, leaseMs?, now?, limit? }` (lease 10 min, limit 200)        | Number moved from `running` back to `stale`     |
 
 `addSource` `kind` is `"artist" | "track" | "playlist" | "album"` and `by` is
-`"name" | "url" | "isrc" | "providerId" | "entityId"`, but the auto-import
-sweep only imports artists by `name` or `providerId` and tracks, playlists and
-albums by `providerId`. `addSource` rejects any other pair with the
+`"name" | "url" | "isrc" | "providerId" | "entityId"`, but the auto-import sweep
+only imports artists by `name` or `providerId` and tracks, playlists and albums
+by `providerId`. `addSource` rejects any other pair with the
 `UNSUPPORTED_SOURCE_TARGET` `ConvexError`; a source with another pair stored by
-an earlier version is skipped like a source without `provider`. A source is due when it was never
-imported, or when `cadenceMs` has passed since its last import. A source is
-marked imported only when its import completes, so a failing source is retried
-every hour; without `cadenceMs` it stops after the first successful import.
-Each run takes at most 10 due sources: never-imported sources first (oldest
-created first), then imported sources whose `cadenceMs` has passed, by oldest
-`lastImportedAt` (ties by creation). It merges two bounded reads. The first
-reads the first 100 enabled sources in that order through `by_enabled`, the
-window earlier versions read, so a run never finds fewer due sources than
-before. The second reads sources with a `cadenceMs` through
-`by_enabled_cadence`, one row per `cadenceMs` value (smallest first) plus up
-to 10 due rows of each, about 100 rows in all. It skips imported sources
-without `cadenceMs`, so those no longer keep a due recurring source out. It
-runs only when the first 100 sources are all read and hold fewer than 10 due
-ones. With many different `cadenceMs` values, a due source past that budget is
-found only once it is among the first 100 enabled sources, as in earlier
-versions.
-Sources without `provider` are skipped but never marked imported, so they stay
-first in that order and take up the slots: 10 of them block every other source
-except never-imported ones created before them. The
-full argument validators are in `src/component/`, which ships in the package.
+an earlier version is skipped like a source without `provider`. A source is due
+when it was never imported, or when `cadenceMs` has passed since its last
+import. A source is marked imported only when its import completes, so a failing
+source is retried every hour; without `cadenceMs` it stops after the first
+successful import. Each run takes at most 10 due sources: never-imported sources
+first (oldest created first), then imported sources whose `cadenceMs` has
+passed, by oldest `lastImportedAt` (ties by creation). It merges two bounded
+reads. The first reads the first 100 enabled sources in that order through
+`by_enabled`, the window earlier versions read, so a run never finds fewer due
+sources than before. The second reads sources with a `cadenceMs` through
+`by_enabled_cadence`, one row per `cadenceMs` value (smallest first) plus up to
+the run's `limit` of due rows of each (10 by default), about 100 rows in all. It
+skips imported sources without `cadenceMs`, so those no longer keep a due
+recurring source out. It runs only when the first 100 sources are all read and
+hold fewer due ones than the run's `limit`. With many different `cadenceMs`
+values, a due source past that budget is found only once it is among the first
+100 enabled sources, as in earlier versions. Sources without `provider` are
+skipped but never marked imported, so they stay first in that order and take up
+the slots: 10 of them block every other source except never-imported ones
+created before them. The full argument validators are in `src/component/`, which
+ships in the package.
 
 ## Scheduled jobs
 
