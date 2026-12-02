@@ -98,20 +98,42 @@ test("the sweep takes never-imported sources first, then the oldest import, acro
   expect(fetched).toEqual(["new-once", "hourly-old", "daily", "hourly"]);
 });
 
-test("the recurring read stays bounded when every source has its own cadence", async () => {
+test("a due source in the old window is imported even when 100 cadence groups fill the scan budget", async () => {
+  const t = setup();
+  await t.mutation(api.config.mutations.configure, {
+    provider: "spotify",
+    secrets: { clientId: "id", clientSecret: "secret" },
+  });
+  await t.run(async (ctx) => {
+    // Each with its own (jittered) cadence, imported 30 min ago: not due.
+    for (let i = 0; i < 100; i++) {
+      await ctx.db.insert("sources", source(`j${String(i)}`, { cadenceMs: HOUR + i, lastImportedAt: NOW - HOUR / 2 }));
+    }
+    await ctx.db.insert("sources", source("weekly", { cadenceMs: 7 * 24 * HOUR, lastImportedAt: 0 }));
+  });
+  const fetched = stubSpotify();
+
+  expect(await t.mutation(internal.sources.mutations.kickAutoImport, {})).toBe(true);
+  expect(await t.action(api.sources.actions.runAutoImport, { now: NOW })).toEqual({ imported: 1, skipped: 0 });
+  expect(fetched).toEqual(["weekly"]);
+});
+
+test("due sources outside a window of not-due ones are found, oldest first, at most 100", async () => {
   const t = setup();
   await t.run(async (ctx) => {
-    for (let i = 0; i < 150; i++) {
-      await ctx.db.insert("sources", source(`c${String(i)}`, { cadenceMs: HOUR + i, lastImportedAt: 1_000 - i }));
+    // 100 long-cadence sources imported first: they fill the old window, none due.
+    for (let i = 0; i < 100; i++) {
+      await ctx.db.insert("sources", source(`slow${String(i)}`, { cadenceMs: 10_000 * HOUR, lastImportedAt: i }));
     }
+    for (let i = 0; i < 5; i++) {
+      await ctx.db.insert("sources", source(`due${String(i)}`, { cadenceMs: HOUR, lastImportedAt: 200 - i }));
+    }
+    // Never imported: first in the window and first in the result.
+    await ctx.db.insert("sources", source("fresh", {}));
   });
-  const due = await t.query(internal.sources.queries.listDueSources, { now: NOW, limit: 10 });
-  expect(due).toHaveLength(10);
-  // 100 rows read: one head and one due row for each of the first 50 groups
-  // (smallest cadence first); the oldest imports among them come first.
-  expect(due.map((row) => row.value)).toEqual(
-    Array.from({ length: 10 }, (_, i) => `c${String(49 - i)}`),
-  );
+  const due = await t.query(internal.sources.queries.listDueSources, { now: NOW, limit: 4 });
+  expect(due.map((row) => row.value)).toEqual(["fresh", "due4", "due3", "due2"]);
+
   // A limit above the window still returns at most 100 sources.
   await t.run(async (ctx) => {
     for (let i = 0; i < 120; i++) await ctx.db.insert("sources", source(`n${String(i)}`, {}));

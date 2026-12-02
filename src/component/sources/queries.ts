@@ -23,35 +23,56 @@ export const listSources = query({
   },
 });
 
-/** Most sources one {@link dueSources} call returns, and its read budget for recurring ones. */
+/** Rows of each read in {@link dueSources}, and the most sources it returns. */
 const DUE_WINDOW = 100;
+
+/** Whether a source is due at `now`: never imported, or its `cadenceMs` has passed. */
+function isDue(source: Doc<"sources">, now: number): boolean {
+  if (source.lastImportedAt === undefined) return true;
+  return source.cadenceMs !== undefined && now - source.lastImportedAt > source.cadenceMs;
+}
+
+/** Sweep order: never imported first, then oldest `lastImportedAt`; ties by creation. */
+function sweepOrder(a: Doc<"sources">, b: Doc<"sources">): number {
+  const at = (source: Doc<"sources">) => source.lastImportedAt ?? Number.NEGATIVE_INFINITY;
+  return at(a) === at(b) ? a._creationTime - b._creationTime : at(a) - at(b);
+}
 
 /**
  * Up to `limit` (at most {@link DUE_WINDOW}) due enabled sources, in sweep
  * order: never-imported sources first (oldest created first), then imported
- * sources whose `cadenceMs` has passed, oldest `lastImportedAt` first. An
- * imported source without `cadenceMs` is never due and is never read, so any
- * number of them cannot push a recurring source out. Bounded: at most
- * {@link DUE_WINDOW} never-imported rows, then about {@link DUE_WINDOW} rows for
- * recurring ones (one row per distinct `cadenceMs` to find the group, plus that
- * group's oldest due rows). With many distinct cadences, the read stops after
- * the groups it reached (smallest `cadenceMs` first).
+ * sources whose `cadenceMs` has passed, oldest `lastImportedAt` first.
+ *
+ * Two bounded reads are merged. (1) The first {@link DUE_WINDOW} enabled
+ * sources in `by_enabled` order, the window earlier versions read, so a run
+ * never returns fewer sources than before. (2) Recurring sources through
+ * `by_enabled_cadence`: for each `cadenceMs` group, smallest first, one row to
+ * find the group plus its oldest due rows, about {@link DUE_WINDOW} rows in
+ * all. Read (2) never touches imported sources without `cadenceMs`, so any
+ * number of those cannot keep a due recurring source out; it is skipped when
+ * (1) read the whole table or already holds `limit` due sources (nothing outside
+ * the window sorts before them). Reads stay at about 2 x {@link DUE_WINDOW}
+ * rows. With many distinct
+ * cadences, read (2) stops at its budget, and the larger-cadence groups are
+ * then found only through read (1).
  */
 export async function dueSources(
   db: DatabaseReader,
   now: number,
   limit: number,
 ): Promise<Doc<"sources">[]> {
-  // At most DUE_WINDOW sources, as the earlier 100-row window allowed.
   const want = Math.min(limit, DUE_WINDOW);
-  const fresh = await db
+  const window = await db
     .query("sources")
-    .withIndex("by_enabled", (q) => q.eq("enabled", true).eq("lastImportedAt", undefined))
-    .take(want);
-  const recurring: Doc<"sources">[] = [];
+    .withIndex("by_enabled", (q) => q.eq("enabled", true))
+    .take(DUE_WINDOW);
+  const candidates = window.filter((source) => isDue(source, now));
+  // The window holds the first DUE_WINDOW sources in sweep order, so read (2)
+  // can change the result only when the window is full and short of due rows.
+  const scan = window.length === DUE_WINDOW && candidates.length < want;
   let read = 0;
   let after = Number.NEGATIVE_INFINITY;
-  while (fresh.length < want && read < DUE_WINDOW) {
+  while (scan && read < DUE_WINDOW) {
     // The next `cadenceMs` group; the range leaves out sources without one.
     const head = await db
       .query("sources")
@@ -70,14 +91,14 @@ export async function dueSources(
           .gte("lastImportedAt", Number.NEGATIVE_INFINITY)
           .lt("lastImportedAt", now - cadence),
       )
-      .take(Math.max(1, Math.min(want - fresh.length, DUE_WINDOW - read)));
+      .take(Math.max(1, Math.min(want, DUE_WINDOW - read)));
     read += due.length;
-    recurring.push(...due);
+    candidates.push(...due);
     after = cadence;
   }
-  // Every recurring row read has a `lastImportedAt` (the range requires one).
-  recurring.sort((a, b) => Number(a.lastImportedAt) - Number(b.lastImportedAt));
-  return [...fresh, ...recurring].slice(0, want);
+  // A source can come from both reads: keep one copy.
+  const unique = new Map(candidates.map((source) => [source._id, source]));
+  return [...unique.values()].sort(sweepOrder).slice(0, want);
 }
 
 /** The sweep's due sources: see {@link dueSources}. */

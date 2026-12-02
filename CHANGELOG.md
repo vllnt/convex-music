@@ -46,10 +46,13 @@ All notable changes to this project are documented here. The format is based on
 - The auto-import sweep no longer stops when 100 or more one-shot sources (no `cadenceMs`) have
   been imported. It read the first 100 enabled sources by `lastImportedAt`, and an imported
   one-shot source keeps its old time but is never due again, so 100 of them filled that window
-  and no source with a `cadenceMs` was imported again. The sweep and its hourly cron check now
-  read only sources that can be due: never-imported ones, then sources with a `cadenceMs` whose
-  time has passed, in the same order as before (oldest `lastImportedAt` first). Each read stays
-  bounded. No stored field, `enabled` value or return shape changes.
+  and no source with a `cadenceMs` was imported again. The sweep and its hourly cron check still
+  read that window, so a run never finds fewer due sources than before, and also read sources
+  with a `cadenceMs` through a new index that skips imported one-shot sources, so those no longer
+  block the window. The order is unchanged (never imported first, then oldest `lastImportedAt`)
+  and reads stay bounded at about 200 rows. With many different `cadenceMs` values, a due source
+  past the second read's budget of about 100 rows is found only once it is among the first 100
+  enabled sources, as before. No stored field, `enabled` value or return shape changes.
 - Schema: a new `sources` index, `by_enabled_cadence` (`enabled`, `cadenceMs`,
   `lastImportedAt`), on existing fields. The next deploy builds it. The `sources` table is small,
   so no large-index prompt is expected; if `npx convex deploy` does ask (newer CLI versions ask

@@ -516,10 +516,15 @@ rejected by Convex argument validation before the component runs.
   manual import, or a host `upsertAlbum` / `upsertPlaylist` call.
 - The auto-import sweep takes at most 10 due enabled sources per hourly run:
   never-imported sources first (oldest created first), then imported sources
-  whose `cadenceMs` has passed, by oldest `lastImportedAt`. It reads only
-  sources that can be due (an imported source without `cadenceMs` is never read
-  again), at most about 100 of each kind per run; with more than about 50
-  different `cadenceMs` values, it reaches the smallest ones first.
+  whose `cadenceMs` has passed, by oldest `lastImportedAt`. It looks at the
+  first 100 enabled sources in that order (as earlier versions did), so it never
+  finds fewer due sources than before. It also reads sources with a `cadenceMs`
+  through their own index, which skips imported sources without `cadenceMs`, so
+  any number of those no longer keep a due recurring source out. That second
+  read is bounded at about 100 rows: one per `cadenceMs` value, smallest first,
+  plus up to 10 due rows of each. With many different `cadenceMs` values (for
+  example a per-source jitter), a due source past that budget is found only
+  once it is among the first 100 enabled sources, as in earlier versions.
   Sources without `provider` are skipped but never marked imported, so they
   stay first in that order and take up the slots: 10 of them block every other
   source except never-imported ones created before them. A source is
