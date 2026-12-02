@@ -318,4 +318,4 @@ Concrete constants to **adopt as config defaults** (don't re-derive; all configu
 
 - `release.1` `done` — the repo is public.
 - `release.2` `planned` — add the README Components index row in the hub.
-- `release.3` `done` — stable releases are on npm (`0.2.0` is `latest`).
+- `release.3` `done` — stable releases are on npm under `latest`.

@@ -37,7 +37,11 @@ All notable changes to this project are documented here. The format is based on
   otherwise (timeout, `5xx`, `429`, credentials) it goes back to `stale` with `nextSyncAt` pushed
   out by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries); the refresh only claims stale rows
   that are due, so it is not tried again before then. `markStale` with a future `now` makes the rows
-  it marks due at once, so they are still refreshed by the next sweep.
+  it marks due at once, so they are still refreshed by the next sweep. Upgrade note: rows that
+  0.2.0's `markStale` already marked stale with a future `now` keep their `nextSyncAt`, so the
+  refresh skips them until it passes (the end of their freshness window); calling `markStale` again
+  does not change them, because it only marks `synced` rows. To refresh one sooner, re-import it
+  with `importArtist` or `importTrack`.
 - A refresh whose import completes but writes another row (for example Spotify answers
   `GET /tracks/{id}` with a relinked track that has a new id and a new ISRC, or an artist answer
   with a new id and name) no longer leaves the claimed row `running`. Before, the recover cron put
