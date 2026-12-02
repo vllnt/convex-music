@@ -20,7 +20,7 @@ import {
   importTrackFlow,
 } from "../imports/actions.js";
 import { assertCount, assertLimit } from "../guards.js";
-import { type SourceTarget, isDue, sourceTarget } from "./mutations.js";
+import { type SourceTarget, sourceTarget } from "./mutations.js";
 
 /**
  * Auto-import throughput budgets — token buckets decoupled from cron frequency,
@@ -166,11 +166,7 @@ export const runAutoImport = action({
     assertLimit(args.limit);
     const now = args.now ?? Date.now();
     const limit = args.limit ?? 10;
-    const sources = await ctx.runQuery(api.sources.queries.listSources, {
-      enabledOnly: true,
-      limit: 100,
-    });
-    const due = sources.filter((source) => isDue(source, now)).slice(0, limit);
+    const due = await ctx.runQuery(internal.sources.queries.listDueSources, { now, limit });
     let imported = 0;
     let skipped = 0;
     for (const source of due) {

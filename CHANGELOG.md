@@ -43,9 +43,18 @@ All notable changes to this project are documented here. The format is based on
   rows blocked every other stale row. Now the claimed row goes back to `synced` with its next
   refresh one freshness window away. A refresh that attaches to an import still in flight keeps
   its lease as before.
-- Docs: README and `docs/API.md` now say that imported sources without `cadenceMs` stay in the
-  auto-import sweep's 100-source window, so 100 of them stop every source with a `cadenceMs`;
-  disable or remove a one-shot source after its import.
+- The auto-import sweep no longer stops when 100 or more one-shot sources (no `cadenceMs`) have
+  been imported. It read the first 100 enabled sources by `lastImportedAt`, and an imported
+  one-shot source keeps its old time but is never due again, so 100 of them filled that window
+  and no source with a `cadenceMs` was imported again. The sweep and its hourly cron check now
+  read only sources that can be due: never-imported ones, then sources with a `cadenceMs` whose
+  time has passed, in the same order as before (oldest `lastImportedAt` first). Each read stays
+  bounded. No stored field, `enabled` value or return shape changes.
+- Schema: a new `sources` index, `by_enabled_cadence` (`enabled`, `cadenceMs`,
+  `lastImportedAt`), on existing fields. The next deploy builds it. The `sources` table is small,
+  so no large-index prompt is expected; if `npx convex deploy` does ask (newer CLI versions ask
+  before building an index on a large table), confirm it, or pass `--skip-large-indexes-check` in
+  CI.
 - `importArtist` with `tracks: "top"` or `"all"`: when the ISRC lookup for tracks that have none
   fails (for example a Spotify `5xx` after retries), the tracks that already have an ISRC are still
   stored, as in 0.2.0, and the lookup error is reported as `tracks partial: <error>` in the

@@ -188,7 +188,7 @@ test.each([
   });
 });
 
-test("runAutoImport respects cadence (isDue)", async () => {
+test("runAutoImport respects cadence", async () => {
   const t = setup();
   await configure(t);
   stubFetch([TOKEN, ARTIST("a1")]);

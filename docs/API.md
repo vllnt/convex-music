@@ -797,11 +797,13 @@ an earlier version is skipped like a source without `provider`. A source is due 
 imported, or when `cadenceMs` has passed since its last import. A source is
 marked imported only when its import completes, so a failing source is retried
 every hour; without `cadenceMs` it stops after the first successful import.
-The sweep reads only the first 100 enabled sources, and an imported source
-without `cadenceMs` stays among them, so 100 of those block every source with a
-`cadenceMs`: disable or remove a one-shot source after its import.
-Each run takes at most 10 due sources, in index order: never-imported sources
-first (oldest created first), then imported sources by oldest `lastImportedAt`.
+Each run takes at most 10 due sources: never-imported sources first (oldest
+created first), then imported sources whose `cadenceMs` has passed, by oldest
+`lastImportedAt`. It reads them through the `by_enabled` and
+`by_enabled_cadence` indexes, so an imported source without `cadenceMs` is
+never read again and cannot take a place; each read is bounded (about 100 rows
+of each kind; with more than about 50 different `cadenceMs` values, the
+smallest are reached first).
 Sources without `provider` are skipped but never marked imported, so they stay
 first in that order and take up the slots: 10 of them block every other source
 except never-imported ones created before them. The
@@ -814,7 +816,7 @@ Every mount runs these crons:
 | Interval | Job                                                                                               |
 | -------- | ------------------------------------------------------------------------------------------------- |
 | 1 hour   | `reconcileCacheStats`, `pruneExpired`                                                             |
-| 1 hour   | Auto-import: when an enabled source is due, run `runAutoImport` (first 100 enabled sources)      |
+| 1 hour   | Auto-import: when an enabled source is due, run `runAutoImport` (up to 10 due sources)            |
 | 1 hour   | `recoverStuckSyncs` for artists and tracks; `recoverAbandoned` for each active import status     |
 | 6 hours  | `runRefresh` for artists and for tracks (10 rows each)                                            |
 | 24 hours | `markStale` for artists and for tracks; `pruneTerminal` for each final import status (30 days)    |

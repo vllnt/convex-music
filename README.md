@@ -514,20 +514,18 @@ rejected by Convex argument validation before the component runs.
   each have a budget of 60 per hour. This freshness refresh covers only artists
   and tracks; albums and playlists update only through a source's `cadenceMs`, a
   manual import, or a host `upsertAlbum` / `upsertPlaylist` call.
-- The auto-import sweep reads the first 100 enabled sources and takes at most
-  10 due ones per hourly run, in index order: never-imported sources first
-  (oldest created first), then imported sources by oldest `lastImportedAt`.
+- The auto-import sweep takes at most 10 due enabled sources per hourly run:
+  never-imported sources first (oldest created first), then imported sources
+  whose `cadenceMs` has passed, by oldest `lastImportedAt`. It reads only
+  sources that can be due (an imported source without `cadenceMs` is never read
+  again), at most about 100 of each kind per run; with more than about 50
+  different `cadenceMs` values, it reaches the smallest ones first.
   Sources without `provider` are skipped but never marked imported, so they
   stay first in that order and take up the slots: 10 of them block every other
   source except never-imported ones created before them. A source is
   marked imported only when its import completes: a source without `cadenceMs`
   is imported once after its first success, and a failing source is retried
-  every hour. A source without `cadenceMs` keeps its old `lastImportedAt`, so
-  it stays at the front of those 100 after its import: once 100 of them are
-  imported, every source with a `cadenceMs` falls outside the window and is
-  never imported again. Disable (`sources.mutations.setSourceEnabled`) or
-  remove (`sources.mutations.removeSource`) a one-shot source after its import.
-  The sweep imports artists by `name` or
+  every hour. The sweep imports artists by `name` or
   `providerId`, and tracks, playlists and albums by `providerId`; `addSource`
   rejects any other pair with `UNSUPPORTED_SOURCE_TARGET`. A source with another
   pair stored by an earlier version is skipped like a source without `provider`.
