@@ -624,7 +624,11 @@ needs credentials `configure` never stored), or when all of its refresh imports
 fail because the provider no longer has it (`refresh failed: <import error>`);
 after any other refresh failure it goes back to `stale` with `lastSyncError`,
 `syncRetryCount` + 1 and `nextSyncAt` pushed out by 1 h, 6 h, then 24 h; the
-refresh claims only stale rows whose `nextSyncAt` has passed. A
+refresh claims only stale rows whose `nextSyncAt` has passed. When a refresh
+import completes but writes another row (for example Spotify answers with a
+relinked track: a new id and a new ISRC), the claimed row goes back to `synced`
+with its next refresh one freshness window away, and `lastSyncError` and
+`syncRetryCount` are cleared; its own fields are not updated. A
 later successful import or
 upsert sets it back to `synced` and clears `lastSyncError` and `syncRetryCount`. The refresh opt-in
 lives in the component's one-row `settings` table (`refreshEnabled: boolean`);
@@ -793,6 +797,9 @@ an earlier version is skipped like a source without `provider`. A source is due 
 imported, or when `cadenceMs` has passed since its last import. A source is
 marked imported only when its import completes, so a failing source is retried
 every hour; without `cadenceMs` it stops after the first successful import.
+The sweep reads only the first 100 enabled sources, and an imported source
+without `cadenceMs` stays among them, so 100 of those block every source with a
+`cadenceMs`: disable or remove a one-shot source after its import.
 Each run takes at most 10 due sources, in index order: never-imported sources
 first (oldest created first), then imported sources by oldest `lastImportedAt`.
 Sources without `provider` are skipped but never marked imported, so they stay

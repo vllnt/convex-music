@@ -134,11 +134,19 @@ export const runRefresh = action({
       );
       // Every import failed: record it now (back off, or `failed` when the
       // provider no longer has the entity) instead of leaving the row `running`.
+      // An import completed: end the claim, in case it wrote another row (a
+      // relinked id). An import still in flight (attached to another request)
+      // keeps the lease; that request's upsert ends it.
       if (outcomes.every((outcome) => outcome.status === "failed")) {
         await ctx.runMutation(internal.sync.mutations.recordRefreshFailure, {
           kind: args.kind,
           id: row.id,
           requestIds: outcomes.map((outcome) => outcome.requestId),
+        });
+      } else if (outcomes.some((outcome) => outcome.status === "completed")) {
+        await ctx.runMutation(internal.sync.mutations.endRefreshClaim, {
+          kind: args.kind,
+          id: row.id,
         });
       }
       refreshed += 1;

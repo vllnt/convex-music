@@ -10,6 +10,7 @@ import type { Provider } from "../../shared.js";
 import { isProviderReady, readRefreshEnabled } from "../config/queries.js";
 import { assertLimit } from "../guards.js";
 import { provider } from "../validators.js";
+import { stalenessWindowMs } from "./lifecycle.js";
 /** Default due rows processed per markStale run. */
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
@@ -202,6 +203,45 @@ export const recordRefreshFailure = internalMutation({
     );
     const fields = (row: { syncRetryCount?: number }) =>
       refreshFailureFields(row, errors, Date.now());
+    if (args.kind === "artist") {
+      const id = ctx.db.normalizeId("artists", args.id);
+      const row = id === null ? null : await ctx.db.get("artists", id);
+      if (row?.syncStatus === "running") await ctx.db.patch("artists", row._id, fields(row));
+      return null;
+    }
+    const id = ctx.db.normalizeId("tracks", args.id);
+    const row = id === null ? null : await ctx.db.get("tracks", id);
+    if (row?.syncStatus === "running") await ctx.db.patch("tracks", row._id, fields(row));
+    return null;
+  },
+});
+
+/**
+ * End a claimed refresh whose imports did not all fail but left the claimed row
+ * `running`: the provider answered, but the import wrote another row (for
+ * example Spotify relinked the track to a new id with a new ISRC). The row is set
+ * back to `synced` with its next refresh one staleness window away (by
+ * popularity), as a successful refresh would. Without this the recover cron put
+ * it back to `stale` with its old `nextSyncAt`, so it was claimed first on every
+ * sweep and could starve the other stale rows. A row that is no longer `running`
+ * (its own import already set it `synced`) is left alone.
+ */
+export const endRefreshClaim = internalMutation({
+  args: {
+    kind: v.union(v.literal("artist"), v.literal("track")),
+    /** The row `claimNextStale` claimed. */
+    id: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const fields = (row: { popularity?: number }) => ({
+      syncStatus: "synced" as const,
+      lastSyncError: undefined,
+      syncRetryCount: undefined,
+      nextSyncAt: now + stalenessWindowMs(row.popularity),
+      updatedAt: now,
+    });
     if (args.kind === "artist") {
       const id = ctx.db.normalizeId("artists", args.id);
       const row = id === null ? null : await ctx.db.get("artists", id);

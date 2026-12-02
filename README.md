@@ -507,7 +507,10 @@ rejected by Convex argument validation before the component runs.
   other failure (timeout, `5xx`, `429`, credentials) puts it back to `stale`
   with `nextSyncAt` pushed out by 1 hour, 6 hours, then 24 hours
   (`syncRetryCount` counts the tries), and the refresh does not try it again
-  before then. Imports and refreshes
+  before then. When a refresh import completes but writes another row (for
+  example Spotify answers with a relinked track: a new id and a new ISRC), the
+  claimed row goes back to `synced` and is refreshed again after its freshness
+  window; its own fields are not updated. Imports and refreshes
   each have a budget of 60 per hour. This freshness refresh covers only artists
   and tracks; albums and playlists update only through a source's `cadenceMs`, a
   manual import, or a host `upsertAlbum` / `upsertPlaylist` call.
@@ -519,7 +522,12 @@ rejected by Convex argument validation before the component runs.
   source except never-imported ones created before them. A source is
   marked imported only when its import completes: a source without `cadenceMs`
   is imported once after its first success, and a failing source is retried
-  every hour. The sweep imports artists by `name` or
+  every hour. A source without `cadenceMs` keeps its old `lastImportedAt`, so
+  it stays at the front of those 100 after its import: once 100 of them are
+  imported, every source with a `cadenceMs` falls outside the window and is
+  never imported again. Disable (`sources.mutations.setSourceEnabled`) or
+  remove (`sources.mutations.removeSource`) a one-shot source after its import.
+  The sweep imports artists by `name` or
   `providerId`, and tracks, playlists and albums by `providerId`; `addSource`
   rejects any other pair with `UNSUPPORTED_SOURCE_TARGET`. A source with another
   pair stored by an earlier version is skipped like a source without `provider`.
