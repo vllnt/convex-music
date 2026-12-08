@@ -80,6 +80,14 @@ describe("signAppleDeveloperToken", () => {
       iss: "TEAM123456",
     });
 
+    // The JSON key order of both segments stays as on main.
+    expect(new TextDecoder().decode(decodeBase64Url(headerB64))).toBe(
+      '{"alg":"ES256","kid":"KEY7890AB","typ":"JWT"}',
+    );
+    expect(new TextDecoder().decode(decodeBase64Url(payloadB64))).toBe(
+      `{"iss":"TEAM123456","iat":1700000000,"exp":${String(1_700_000_000 + APPLE_TOKEN_MAX_TTL_SEC)}}`,
+    );
+
     const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
     const verified = await crypto.subtle.verify(
       { hash: "SHA-256", name: "ECDSA" },

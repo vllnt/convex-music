@@ -45,8 +45,11 @@ describe("fetchSpotifyToken", () => {
     expect(token).toEqual({ accessToken: "tok-123", expiresInSec: 3600 });
     expect(seen?.method).toBe("POST");
     expect(seen?.body).toBe("grant_type=client_credentials");
-    const headers = new Headers(seen?.headers);
-    expect(headers.get("Authorization")).toBe(`Basic ${btoa("id:secret")}`);
+    // The header order on the wire stays as on main.
+    expect(seen?.headers).toEqual([
+      ["Content-Type", "application/x-www-form-urlencoded"],
+      ["Authorization", `Basic ${btoa("id:secret")}`],
+    ]);
   });
 
   it("throws on invalid credentials (400)", async () => {

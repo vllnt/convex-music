@@ -11,6 +11,7 @@ import {
   defaultFetchDeps,
   type FetchDeps,
   fetchJson,
+  type QueryPairs,
   type RetryConfig,
 } from "../fetch.js";
 import type {
@@ -60,10 +61,10 @@ export class WikidataProvider implements MusicProvider {
     private readonly deps: FetchDeps = defaultFetchDeps,
   ) {}
 
-  private async api<T>(parameters: Record<string, string>): Promise<T> {
+  private async api<T>(parameters: QueryPairs): Promise<T> {
     const url = new URL(this.cfg.apiUrl);
     url.searchParams.set("format", "json");
-    for (const [key, value] of Object.entries(parameters)) {
+    for (const [key, value] of parameters) {
       url.searchParams.set(key, value);
     }
     return fetchJson<T>("wikidata", url.toString(), {
@@ -74,12 +75,12 @@ export class WikidataProvider implements MusicProvider {
   }
 
   async getArtist(externalId: string): Promise<ProviderArtist> {
-    const response = await this.api<WikidataEntitiesResponse>({
-      action: "wbgetentities",
-      ids: externalId,
-      languages: "en",
-      props: "labels|claims",
-    });
+    const response = await this.api<WikidataEntitiesResponse>([
+      ["action", "wbgetentities"],
+      ["ids", externalId],
+      ["props", "labels|claims"],
+      ["languages", "en"],
+    ]);
     const entity = response.entities?.[externalId];
     if (entity === undefined) {
       throw new Error(`wikidata: entity "${externalId}" not found`);
@@ -92,13 +93,13 @@ export class WikidataProvider implements MusicProvider {
     type: "artist" | "track",
   ): Promise<ProviderSearchResult[]> {
     if (type === "artist") {
-      const response = await this.api<WikidataSearchResponse>({
-        action: "wbsearchentities",
-        language: "en",
-        limit: String(this.cfg.searchLimit),
-        search: query,
-        type: "item",
-      });
+      const response = await this.api<WikidataSearchResponse>([
+        ["action", "wbsearchentities"],
+        ["search", query],
+        ["language", "en"],
+        ["type", "item"],
+        ["limit", String(this.cfg.searchLimit)],
+      ]);
       return (response.search ?? []).map((hit): ProviderSearchResult => ({
         data: {
           externalId: hit.id,
