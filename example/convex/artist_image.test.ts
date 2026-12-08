@@ -1,9 +1,11 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
+
+import { register } from "../../src/test.js";
+
 import { api } from "./_generated/api.js";
 import schema from "./schema.js";
-import { register } from "../../src/test.js";
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -15,38 +17,38 @@ function setup() {
 
 test("getArtistImage resolves per the field-source policy", async () => {
   const t = setup();
-  await t.mutation(api.example.upsertArtist, {
-    provider: "spotify",
+  await t.mutation(api.mutations.upsertArtist, {
     externalId: "a1",
-    value: { name: "Daft Punk", genres: [], imageUrl: "https://sp/img" },
+    provider: "spotify",
+    value: { genres: [], imageUrl: "https://sp/img", name: "Daft Punk" },
   });
-  await t.mutation(api.example.upsertArtist, {
-    provider: "apple",
+  await t.mutation(api.mutations.upsertArtist, {
     externalId: "ap1",
-    value: { name: "Daft Punk", genres: [], imageUrl: "https://ap/img" },
+    provider: "apple",
+    value: { genres: [], imageUrl: "https://ap/img", name: "Daft Punk" },
   });
 
   // {from} picks that provider's image
   expect(
-    await t.query(api.example.getArtistImage, {
+    await t.query(api.queries.getArtistImage, {
+      policy: { from: "spotify" },
       provider: "spotify",
       providerId: "a1",
-      policy: { from: "spotify" },
     }),
   ).toBe("https://sp/img");
 
   // {prefer} skips absent providers
   expect(
-    await t.query(api.example.getArtistImage, {
+    await t.query(api.queries.getArtistImage, {
+      policy: { prefer: ["wikidata", "apple"] },
       provider: "spotify",
       providerId: "a1",
-      policy: { prefer: ["wikidata", "apple"] },
     }),
   ).toBe("https://ap/img");
 
   // no policy -> canonical image (last writer = apple)
   expect(
-    await t.query(api.example.getArtistImage, {
+    await t.query(api.queries.getArtistImage, {
       provider: "spotify",
       providerId: "a1",
     }),
@@ -54,7 +56,7 @@ test("getArtistImage resolves per the field-source policy", async () => {
 
   // unknown provider id -> null
   expect(
-    await t.query(api.example.getArtistImage, {
+    await t.query(api.queries.getArtistImage, {
       provider: "deezer",
       providerId: "nope",
     }),
@@ -63,16 +65,16 @@ test("getArtistImage resolves per the field-source policy", async () => {
 
 test("getArtistImage returns null when no image is available", async () => {
   const t = setup();
-  await t.mutation(api.example.upsertArtist, {
-    provider: "spotify",
+  await t.mutation(api.mutations.upsertArtist, {
     externalId: "a2",
-    value: { name: "Imageless", genres: [] },
+    provider: "spotify",
+    value: { genres: [], name: "Imageless" },
   });
   expect(
-    await t.query(api.example.getArtistImage, {
+    await t.query(api.queries.getArtistImage, {
+      policy: { from: "spotify" },
       provider: "spotify",
       providerId: "a2",
-      policy: { from: "spotify" },
     }),
   ).toBeNull();
 });

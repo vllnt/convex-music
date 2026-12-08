@@ -18,17 +18,17 @@ export type SourceSpec = { from: Provider } | { prefer: Provider[] };
  * fallback. Keyed by the open `Provider` union, so adding a provider only widens
  * the policy — never changes a field's resolved type (the N-proof principle).
  *
- * @param entries - the entity's per-provider provenance.
- * @param spec - the field's source policy (undefined → fallback).
+ * @param source - the entity's per-provider provenance (`entries`) and the
+ *   field's source policy (`spec`; none → fallback).
  * @param getValue - extracts the field from a provenance entry.
  * @param fallback - the entity's canonical value when the source has none.
  */
-export function projectField<E extends { provider: Provider }, V>(
-  entries: readonly E[],
-  spec: SourceSpec | undefined,
-  getValue: (entry: E) => V | undefined,
-  fallback: V | undefined,
-): V | undefined {
+export function projectField<TEntry extends { provider: Provider }, TValue>(
+  source: { entries: readonly TEntry[]; spec?: SourceSpec },
+  getValue: (entry: TEntry) => TValue | undefined,
+  fallback?: TValue,
+): TValue | undefined {
+  const { entries, spec } = source;
   if (spec === undefined) return fallback;
   if ("from" in spec) {
     const entry = entries.find((e) => e.provider === spec.from);

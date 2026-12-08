@@ -1,67 +1,71 @@
 import { describe, expect, it, vi } from "vitest";
+
 import {
   DEFAULT_RETRY_CONFIG,
-  type FetchDeps,
-  type RetryConfig,
-  ProviderHttpError,
-  ProviderTimeoutError,
   defaultFetchDeps,
+  type FetchDeps,
   fetchJson,
   mapWithConcurrency,
+  ProviderHttpError,
+  ProviderTimeoutError,
+  type RetryConfig,
 } from "./fetch.js";
 
 type Step = () => Promise<Response>;
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(body), {
-    status: 200,
     headers: { "content-type": "application/json" },
+    status: 200,
     ...init,
   });
 }
 
 function abortError(): Error {
-  const err = new Error("aborted");
-  err.name = "AbortError";
-  return err;
+  const error = new Error("aborted");
+  error.name = "AbortError";
+  return error;
 }
 
 /** A fake `fetch` that plays a queue of steps (each returns or throws). */
 function fakeFetch(steps: Step[]): {
-  fetch: FetchDeps["fetch"];
   calls: () => number;
+  fetch: FetchDeps["fetch"];
 } {
-  let i = 0;
+  let index = 0;
   return {
+    calls: () => index,
     fetch: () => {
-      const step = steps[i];
-      i += 1;
+      const step = steps[index];
+      index += 1;
       if (step === undefined) throw new Error("fakeFetch: out of steps");
       return step();
     },
-    calls: () => i,
   };
 }
 
 /** Deps with a recorded no-op sleep and a fixed RNG. */
-function testDeps(steps: Step[], random = 0): {
+function testDeps(
+  steps: Step[],
+  random = 0,
+): {
+  calls: () => number;
   deps: FetchDeps;
   sleeps: number[];
-  calls: () => number;
 } {
   const sleeps: number[] = [];
   const ff = fakeFetch(steps);
   return {
+    calls: ff.calls,
     deps: {
       fetch: ff.fetch,
+      random: () => random,
       sleep: (ms) => {
         sleeps.push(ms);
         return Promise.resolve();
       },
-      random: () => random,
     },
     sleeps,
-    calls: ff.calls,
   };
 }
 
@@ -70,17 +74,29 @@ const FAST: RetryConfig = { ...DEFAULT_RETRY_CONFIG, maxAttempts: 4 };
 describe("fetchJson", () => {
   it("returns parsed JSON on a 2xx", async () => {
     const { deps } = testDeps([() => Promise.resolve(jsonResponse({ ok: 1 }))]);
-    expect(await fetchJson("spotify", "https://x", {}, FAST, deps)).toEqual({
+    expect(
+      await fetchJson("spotify", "https://x", {
+        deps: deps,
+        init: {},
+        retry: FAST,
+      }),
+    ).toEqual({
       ok: 1,
     });
   });
 
   it("retries an overload 5xx then succeeds (backoff, no Retry-After)", async () => {
-    const { deps, sleeps, calls } = testDeps([
+    const { calls, deps, sleeps } = testDeps([
       () => Promise.resolve(new Response("busy", { status: 503 })),
       () => Promise.resolve(jsonResponse({ ok: 2 })),
     ]);
-    expect(await fetchJson("apple", "https://x", {}, FAST, deps)).toEqual({
+    expect(
+      await fetchJson("apple", "https://x", {
+        deps: deps,
+        init: {},
+        retry: FAST,
+      }),
+    ).toEqual({
       ok: 2,
     });
     expect(calls()).toBe(2);
@@ -93,7 +109,13 @@ describe("fetchJson", () => {
       () => Promise.resolve(new Response("err", { status: 500 })),
       () => Promise.resolve(jsonResponse({ ok: 3 })),
     ]);
-    expect(await fetchJson("apple", "https://x", {}, FAST, deps)).toEqual({
+    expect(
+      await fetchJson("apple", "https://x", {
+        deps: deps,
+        init: {},
+        retry: FAST,
+      }),
+    ).toEqual({
       ok: 3,
     });
     expect(sleeps).toEqual([1000, 2000]); // exp backoff: 2^0, 2^1
@@ -104,13 +126,17 @@ describe("fetchJson", () => {
       () =>
         Promise.resolve(
           new Response("slow", {
-            status: 429,
             headers: { "Retry-After": "2" },
+            status: 429,
           }),
         ),
       () => Promise.resolve(jsonResponse({ ok: 4 })),
     ]);
-    await fetchJson("spotify", "https://x", {}, FAST, deps);
+    await fetchJson("spotify", "https://x", {
+      deps: deps,
+      init: {},
+      retry: FAST,
+    });
     expect(sleeps).toEqual([2000]);
   });
 
@@ -119,13 +145,17 @@ describe("fetchJson", () => {
       () =>
         Promise.resolve(
           new Response("slow", {
-            status: 429,
             headers: { "Retry-After": "Thu, 01 Jan 1970 00:00:00 GMT" },
+            status: 429,
           }),
         ),
       () => Promise.resolve(jsonResponse({ ok: 5 })),
     ]);
-    await fetchJson("spotify", "https://x", {}, FAST, deps);
+    await fetchJson("spotify", "https://x", {
+      deps: deps,
+      init: {},
+      retry: FAST,
+    });
     expect(sleeps).toEqual([0]);
   });
 
@@ -134,21 +164,25 @@ describe("fetchJson", () => {
       () =>
         Promise.resolve(
           new Response("slow", {
-            status: 429,
             headers: { "Retry-After": "banana" },
+            status: 429,
           }),
         ),
       () => Promise.resolve(jsonResponse({ ok: 6 })),
     ]);
-    await fetchJson("spotify", "https://x", {}, FAST, deps);
+    await fetchJson("spotify", "https://x", {
+      deps: deps,
+      init: {},
+      retry: FAST,
+    });
     expect(sleeps).toEqual([1000]);
   });
 
   it("caps backoff + jitter at maxWaitMs", async () => {
     const capped: RetryConfig = {
+      jitterMs: 250,
       maxAttempts: 4,
       maxWaitMs: 500,
-      jitterMs: 250,
       timeoutMs: 15_000,
     };
     const { deps, sleeps } = testDeps(
@@ -156,36 +190,40 @@ describe("fetchJson", () => {
         () =>
           Promise.resolve(
             new Response("slow", {
-              status: 429,
               headers: { "Retry-After": "9999" },
+              status: 429,
             }),
           ),
         () => Promise.resolve(jsonResponse({ ok: 7 })),
       ],
       0.9, // jitter 0.9*250 = 225
     );
-    await fetchJson("spotify", "https://x", {}, capped, deps);
+    await fetchJson("spotify", "https://x", {
+      deps: deps,
+      init: {},
+      retry: capped,
+    });
     expect(sleeps).toEqual([500]); // min(500, 9_999_000 + 225)
   });
 
   it("throws ProviderHttpError after retryable attempts are exhausted", async () => {
     const tiny: RetryConfig = { ...FAST, maxAttempts: 2 };
-    const { deps, calls } = testDeps([
+    const { calls, deps } = testDeps([
       () => Promise.resolve(new Response("busy", { status: 503 })),
       () => Promise.resolve(new Response("still busy", { status: 503 })),
     ]);
-    await expect(fetchJson("apple", "https://x", {}, tiny, deps)).rejects.toThrow(
-      ProviderHttpError,
-    );
+    await expect(
+      fetchJson("apple", "https://x", { deps: deps, init: {}, retry: tiny }),
+    ).rejects.toThrow(ProviderHttpError);
     expect(calls()).toBe(2);
   });
 
   it("throws immediately on a non-retryable status (404)", async () => {
-    const { deps, calls } = testDeps([
+    const { calls, deps } = testDeps([
       () => Promise.resolve(new Response("nope", { status: 404 })),
     ]);
     await expect(
-      fetchJson("spotify", "https://x", {}, FAST, deps),
+      fetchJson("spotify", "https://x", { deps: deps, init: {}, retry: FAST }),
     ).rejects.toThrow(ProviderHttpError);
     expect(calls()).toBe(1);
   });
@@ -195,7 +233,13 @@ describe("fetchJson", () => {
       () => Promise.reject(abortError()),
       () => Promise.resolve(jsonResponse({ ok: 8 })),
     ]);
-    expect(await fetchJson("apple", "https://x", {}, FAST, deps)).toEqual({
+    expect(
+      await fetchJson("apple", "https://x", {
+        deps: deps,
+        init: {},
+        retry: FAST,
+      }),
+    ).toEqual({
       ok: 8,
     });
     expect(sleeps).toEqual([1000]);
@@ -207,9 +251,9 @@ describe("fetchJson", () => {
       () => Promise.reject(abortError()),
       () => Promise.reject(abortError()),
     ]);
-    await expect(fetchJson("apple", "https://x", {}, tiny, deps)).rejects.toThrow(
-      ProviderTimeoutError,
-    );
+    await expect(
+      fetchJson("apple", "https://x", { deps: deps, init: {}, retry: tiny }),
+    ).rejects.toThrow(ProviderTimeoutError);
   });
 
   it("aborts a stalled fetch when the configured timeout elapses", async () => {
@@ -217,18 +261,18 @@ describe("fetchJson", () => {
     const deps: FetchDeps = {
       fetch: (_url, init) =>
         new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () => reject(abortError()));
+          init?.signal?.addEventListener("abort", () => {
+            reject(abortError());
+          });
         }),
-      sleep: () => Promise.resolve(),
       random: () => 0,
+      sleep: () => Promise.resolve(),
     };
-    const timedOut = fetchJson(
-      "spotify",
-      "https://x",
-      {},
-      { ...FAST, maxAttempts: 1, timeoutMs: 10 },
-      deps,
-    );
+    const timedOut = fetchJson("spotify", "https://x", {
+      deps: deps,
+      init: {},
+      retry: { ...FAST, maxAttempts: 1, timeoutMs: 10 },
+    });
     try {
       const rejection = expect(timedOut).rejects.toThrow(ProviderTimeoutError);
       await vi.advanceTimersByTimeAsync(10);
@@ -239,11 +283,11 @@ describe("fetchJson", () => {
   });
 
   it("rethrows a non-abort network error without retry", async () => {
-    const { deps, calls } = testDeps([
+    const { calls, deps } = testDeps([
       () => Promise.reject(new Error("ECONNRESET")),
     ]);
     await expect(
-      fetchJson("spotify", "https://x", {}, FAST, deps),
+      fetchJson("spotify", "https://x", { deps: deps, init: {}, retry: FAST }),
     ).rejects.toThrow("ECONNRESET");
     expect(calls()).toBe(1);
   });
@@ -254,7 +298,9 @@ describe("fetchJson", () => {
       vi.fn(() => Promise.resolve(jsonResponse({ ok: "default" }))),
     );
     try {
-      expect(await fetchJson("spotify", "https://x")).toEqual({ ok: "default" });
+      expect(await fetchJson("spotify", "https://x")).toEqual({
+        ok: "default",
+      });
       // exercise the default dep closures directly
       await defaultFetchDeps.fetch("https://x", {});
       await defaultFetchDeps.sleep(0);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import { mapWikidataArtist } from "./mappers.js";
 import type { WikidataSnakValue } from "./types.js";
 
@@ -10,53 +11,54 @@ describe("mapWikidataArtist", () => {
   it("maps a solo female with debut year", () => {
     expect(
       mapWikidataArtist({
-        labels: { en: { value: "Beyoncé" } },
         claims: {
+          // eslint-disable-next-line @typescript-eslint/naming-convention -- Wikidata property or entity id
           P21: claim({ id: "Q6581072" }),
+          // eslint-disable-next-line @typescript-eslint/naming-convention -- Wikidata property or entity id
           P31: claim({ id: "Q5" }),
+          // eslint-disable-next-line @typescript-eslint/naming-convention -- Wikidata property or entity id
           P571: claim({ time: "+1981-09-04T00:00:00Z" }),
         },
+        labels: { en: { value: "Beyoncé" } },
       }),
     ).toEqual({
-      name: "Beyoncé",
-      genres: [],
-      gender: "Female",
-      members: "solo",
       debutYear: 1981,
+      gender: "Female",
+      genres: [],
+      members: "solo",
+      name: "Beyoncé",
     });
   });
 
   it("maps a group (P31 band) with male unknown-mapped gender omitted", () => {
     expect(
       mapWikidataArtist({
-        labels: { en: { value: "Daft Punk" } },
         claims: {
-          P31: claim({ id: "Q215380" }),
+          // eslint-disable-next-line @typescript-eslint/naming-convention -- Wikidata property or entity id
           P21: claim({ id: "Q999999" }),
+          // eslint-disable-next-line @typescript-eslint/naming-convention -- Wikidata property or entity id
+          P31: claim({ id: "Q215380" }),
         },
+        labels: { en: { value: "Daft Punk" } },
       }),
-    ).toMatchObject({ name: "Daft Punk", members: "group", gender: undefined });
+    ).toStrictEqual({ genres: [], members: "group", name: "Daft Punk" });
   });
 
   it("omits everything when claims/label are absent", () => {
-    expect(mapWikidataArtist({})).toEqual({
-      name: "",
-      genres: [],
-      gender: undefined,
-      members: undefined,
-      debutYear: undefined,
-    });
+    expect(mapWikidataArtist({})).toStrictEqual({ genres: [], name: "" });
   });
 
   it("ignores claims with no datavalue + unparsable dates", () => {
     expect(
       mapWikidataArtist({
-        labels: { en: { value: "X" } },
         claims: {
+          // eslint-disable-next-line @typescript-eslint/naming-convention -- Wikidata property or entity id
           P31: [{ mainsnak: {} }],
+          // eslint-disable-next-line @typescript-eslint/naming-convention -- Wikidata property or entity id
           P571: claim({ time: "unknown" }),
         },
+        labels: { en: { value: "X" } },
       }),
-    ).toMatchObject({ members: undefined, debutYear: undefined });
+    ).toStrictEqual({ genres: [], name: "X" });
   });
 });

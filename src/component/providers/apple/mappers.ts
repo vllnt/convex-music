@@ -9,7 +9,9 @@ import type {
   NormalizedArtist,
   NormalizedTrack,
 } from "../../../client/types.js";
+import { definedProps } from "../../../shared.js";
 import type { NormalizedPlaylist } from "../types.js";
+
 import type {
   AppleAlbum,
   AppleArtist,
@@ -23,13 +25,11 @@ export const APPLE_ARTWORK_SIZE = 600;
 
 /** Resolve Apple's templated artwork URL to a concrete size, if present. */
 export function formatArtwork(
-  artwork: AppleArtwork | undefined,
+  artwork?: AppleArtwork,
   size: number = APPLE_ARTWORK_SIZE,
 ): string | undefined {
   if (artwork === undefined) return undefined;
-  return artwork.url
-    .replace("{w}", String(size))
-    .replace("{h}", String(size));
+  return artwork.url.replace("{w}", String(size)).replace("{h}", String(size));
 }
 
 /** The credited artist ref for a song/album (Apple gives one primary name). */
@@ -39,52 +39,58 @@ function primaryArtistRef(
 ): ArtistRef {
   return relationshipArtistId === undefined
     ? { name }
-    : { name, externalId: relationshipArtistId };
+    : { externalId: relationshipArtistId, name };
 }
 
 /** Apple artist → normalized artist (no popularity; genres from genreNames). */
 export function mapAppleArtist(raw: AppleArtist): NormalizedArtist {
   return {
-    name: raw.attributes.name,
     genres: raw.attributes.genreNames ?? [],
-    imageUrl: formatArtwork(raw.attributes.artwork),
-    url: raw.attributes.url,
+    name: raw.attributes.name,
+    ...definedProps({
+      imageUrl: formatArtwork(raw.attributes.artwork),
+      url: raw.attributes.url,
+    }),
   };
 }
 
 /** Apple song → normalized track. */
 export function mapAppleTrack(raw: AppleSong): NormalizedTrack {
   return {
-    title: raw.attributes.name,
     artists: [
       primaryArtistRef(
         raw.attributes.artistName,
         raw.relationships?.artists?.data?.[0]?.id,
       ),
     ],
-    isrc: raw.attributes.isrc,
+    title: raw.attributes.name,
+    ...definedProps({ isrc: raw.attributes.isrc }),
     genres: raw.attributes.genreNames ?? [],
-    durationMs: raw.attributes.durationInMillis,
-    previewUrl: raw.attributes.previews?.[0]?.url,
-    coverUrl: formatArtwork(raw.attributes.artwork),
-    url: raw.attributes.url,
+    ...definedProps({
+      coverUrl: formatArtwork(raw.attributes.artwork),
+      durationMs: raw.attributes.durationInMillis,
+      previewUrl: raw.attributes.previews?.[0]?.url,
+      url: raw.attributes.url,
+    }),
   };
 }
 
 /** Apple album → normalized album. */
 export function mapAppleAlbum(raw: AppleAlbum): NormalizedAlbum {
   return {
-    title: raw.attributes.name,
     artists: [
       primaryArtistRef(
         raw.attributes.artistName,
         raw.relationships?.artists?.data?.[0]?.id,
       ),
     ],
-    releaseDate: raw.attributes.releaseDate,
-    coverUrl: formatArtwork(raw.attributes.artwork),
-    url: raw.attributes.url,
-    trackCount: raw.attributes.trackCount,
+    title: raw.attributes.name,
+    ...definedProps({
+      coverUrl: formatArtwork(raw.attributes.artwork),
+      releaseDate: raw.attributes.releaseDate,
+      trackCount: raw.attributes.trackCount,
+      url: raw.attributes.url,
+    }),
   };
 }
 
@@ -92,9 +98,11 @@ export function mapAppleAlbum(raw: AppleAlbum): NormalizedAlbum {
 export function mapApplePlaylist(raw: ApplePlaylist): NormalizedPlaylist {
   return {
     title: raw.attributes.name,
-    description: raw.attributes.description?.standard,
-    coverUrl: formatArtwork(raw.attributes.artwork),
-    url: raw.attributes.url,
-    owner: raw.attributes.curatorName,
+    ...definedProps({
+      coverUrl: formatArtwork(raw.attributes.artwork),
+      description: raw.attributes.description?.standard,
+      owner: raw.attributes.curatorName,
+      url: raw.attributes.url,
+    }),
   };
 }

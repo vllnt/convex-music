@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
+
 import {
-  MAX_IMPORT_RETRIES,
   assertTransition,
   canTransition,
   importRetryDelayMs,
   isActive,
+  MAX_IMPORT_RETRIES,
   shouldRetry,
 } from "./state.js";
 
@@ -33,12 +34,14 @@ describe("canTransition", () => {
 
 describe("assertTransition", () => {
   it("passes a legal transition", () => {
-    expect(() => assertTransition("claimed", "running")).not.toThrow();
+    expect(() => {
+      assertTransition("claimed", "running");
+    }).not.toThrow();
   });
   it("throws on an illegal transition", () => {
-    expect(() => assertTransition("completed", "running")).toThrow(
-      /Invalid import transition: completed -> running/,
-    );
+    expect(() => {
+      assertTransition("completed", "running");
+    }).toThrow(/Invalid import transition: completed -> running/);
   });
 });
 

@@ -4,39 +4,39 @@ const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([
 ]);
 
 /** Tunable retry/timeout policy for a provider call. */
-export interface RetryConfig {
+export type RetryConfig = {
+  /** Random jitter added to each wait, in ms (`0..jitterMs`). */
+  jitterMs: number;
   /** Max total attempts before giving up. */
   maxAttempts: number;
   /** Upper bound on any single backoff wait, in ms. */
   maxWaitMs: number;
-  /** Random jitter added to each wait, in ms (`0..jitterMs`). */
-  jitterMs: number;
   /** Per-request timeout before aborting, in ms. */
   timeoutMs: number;
-}
+};
 
 export const DEFAULT_RETRY_CONFIG: RetryConfig = {
+  jitterMs: 250,
   maxAttempts: 6,
   maxWaitMs: 60_000,
-  jitterMs: 250,
   timeoutMs: 15_000,
 };
 
 /** Injectable side-effects so the retry loop is deterministic under test. */
-export interface FetchDeps {
+export type FetchDeps = {
   /** The `fetch` implementation to call. */
   fetch: (url: string, init: RequestInit) => Promise<Response>;
-  /** Sleep helper for backoff waits. */
-  sleep: (ms: number) => Promise<void>;
   /** RNG in `[0, 1)` for jitter. */
   random: () => number;
-}
+  /** Sleep helper for backoff waits. */
+  sleep: (ms: number) => Promise<void>;
+};
 
 /** Default deps bound to the runtime's real `fetch`, timer, and RNG. */
 export const defaultFetchDeps: FetchDeps = {
   fetch: (url, init) => globalThis.fetch(url, init),
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   random: () => Math.random(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
 /** A non-2xx provider response that is non-retryable or survived all retries. */
@@ -64,7 +64,7 @@ export class ProviderTimeoutError extends Error {
 
 /** Parse a `Retry-After` header (delta-seconds or HTTP-date) to ms, or undefined. */
 function parseRetryAfterMs(
-  header: string | null,
+  header: null | string,
   now: number,
 ): number | undefined {
   if (header === null) return undefined;
@@ -79,16 +79,97 @@ function backoffMs(attempt: number, cfg: RetryConfig): number {
   return Math.min(cfg.maxWaitMs, 2 ** (attempt - 1) * 1000);
 }
 
+/**
+ * URL query parameters as ordered `[name, value]` pairs: the order is the
+ * request URL's, so it stays as written.
+ */
+export type QueryPairs = readonly (readonly [string, string])[];
+
+/** Options for {@link fetchJson}. */
+export type FetchOptions = {
+  /** Injectable fetch/sleep/random (defaults to the runtime). */
+  deps?: FetchDeps;
+  /** Fetch init (headers, method); `signal` is managed internally. */
+  init?: RequestInit;
+  /** Retry/timeout policy. */
+  retry?: RetryConfig;
+};
+
+/** One provider request with its resolved options. */
+type FetchCall = {
+  cfg: RetryConfig;
+  deps: FetchDeps;
+  init: RequestInit;
+  provider: string;
+  url: string;
+};
+
+/** What one attempt returned: a parsed 2xx body, a timeout, or another status. */
+type Attempt =
+  | { body: string; kind: "http"; response: Response }
+  | { kind: "ok"; value: unknown }
+  | { kind: "timeout" };
+
 /** Wait for a retryable attempt: `Retry-After` (or backoff) + jitter, capped. */
 function nextWaitMs(
-  retryAfterMs: number | undefined,
+  call: FetchCall,
   attempt: number,
-  cfg: RetryConfig,
-  deps: FetchDeps,
+  retryAfterMs?: number,
 ): number {
-  const base = retryAfterMs ?? backoffMs(attempt, cfg);
-  const jitter = Math.floor(deps.random() * cfg.jitterMs);
-  return Math.min(cfg.maxWaitMs, base + jitter);
+  const base = retryAfterMs ?? backoffMs(attempt, call.cfg);
+  const jitter = Math.floor(call.deps.random() * call.cfg.jitterMs);
+  return Math.min(call.cfg.maxWaitMs, base + jitter);
+}
+
+/** Make one request under the per-attempt timeout. */
+async function fetchOnce(call: FetchCall): Promise<Attempt> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    controller.abort();
+  }, call.cfg.timeoutMs);
+  try {
+    const response = await call.deps.fetch(call.url, {
+      ...call.init,
+      signal: controller.signal,
+    });
+    if (response.ok) return { kind: "ok", value: await response.json() };
+    // Read the body under the SAME timeout: a provider that sends headers fast
+    // then stalls the stream is aborted too, as well as the headers wait.
+    return { body: await response.text(), kind: "http", response };
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      return { kind: "timeout" };
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/** Run attempt number `attempt`; on a retryable failure, wait and run the next. */
+async function attemptFetch(
+  call: FetchCall,
+  attempt: number,
+): Promise<unknown> {
+  const outcome = await fetchOnce(call);
+  if (outcome.kind === "ok") return outcome.value;
+  const isLast = attempt >= call.cfg.maxAttempts;
+  if (outcome.kind === "timeout") {
+    if (isLast)
+      throw new ProviderTimeoutError(call.provider, call.cfg.timeoutMs);
+    await call.deps.sleep(nextWaitMs(call, attempt));
+    return await attemptFetch(call, attempt + 1);
+  }
+  const { body, response } = outcome;
+  if (isLast || !RETRYABLE_STATUSES.has(response.status)) {
+    throw new ProviderHttpError(response.status, body, call.provider);
+  }
+  const retryAfter = parseRetryAfterMs(
+    response.headers.get("Retry-After"),
+    Date.now(),
+  );
+  await call.deps.sleep(nextWaitMs(call, attempt, retryAfter));
+  return await attemptFetch(call, attempt + 1);
 }
 
 /**
@@ -99,64 +180,34 @@ function nextWaitMs(
  *
  * @param provider - provider id, for error messages.
  * @param url - the absolute request URL (query already encoded).
- * @param init - fetch init (headers, method); `signal` is managed internally.
- * @param cfg - retry/timeout policy.
- * @param deps - injectable fetch/sleep/random (defaults to the runtime).
+ * @param options - fetch init, retry policy and injectable deps.
  */
 export async function fetchJson<T>(
   provider: string,
   url: string,
-  init: RequestInit = {},
-  cfg: RetryConfig = DEFAULT_RETRY_CONFIG,
-  deps: FetchDeps = defaultFetchDeps,
+  options: FetchOptions = {},
 ): Promise<T> {
-  let attempt = 0;
-  while (true) {
-    attempt += 1;
-    const isLast = attempt >= cfg.maxAttempts;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), cfg.timeoutMs);
-    let res: Response;
-    let body: string;
-    try {
-      res = await deps.fetch(url, { ...init, signal: controller.signal });
-      if (res.ok) {
-        return (await res.json()) as T;
-      }
-      // Read the body under the SAME timeout: a provider that sends headers fast
-      // then stalls the stream is aborted too, not just the headers wait.
-      body = await res.text();
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        if (isLast) throw new ProviderTimeoutError(provider, cfg.timeoutMs);
-        await deps.sleep(nextWaitMs(undefined, attempt, cfg, deps));
-        continue;
-      }
-      throw err;
-    } finally {
-      clearTimeout(timeoutId);
-    }
-
-    if (RETRYABLE_STATUSES.has(res.status)) {
-      if (isLast) throw new ProviderHttpError(res.status, body, provider);
-      const retryAfter = parseRetryAfterMs(
-        res.headers.get("Retry-After"),
-        Date.now(),
-      );
-      await deps.sleep(nextWaitMs(retryAfter, attempt, cfg, deps));
-      continue;
-    }
-    throw new ProviderHttpError(res.status, body, provider);
-  }
+  const value = await attemptFetch(
+    {
+      cfg: options.retry ?? DEFAULT_RETRY_CONFIG,
+      deps: options.deps ?? defaultFetchDeps,
+      init: options.init ?? {},
+      provider,
+      url,
+    },
+    1,
+  );
+  return value as T;
 }
 
-export async function mapWithConcurrency<T, R>(
+export async function mapWithConcurrency<T, TResult>(
   items: readonly T[],
   limit: number,
-  task: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (limit <= 0) throw new Error(`Concurrency limit must be > 0, got ${limit}`);
-  const results = new Array<R>(items.length);
+  task: (item: T, index: number) => Promise<TResult>,
+): Promise<TResult[]> {
+  if (limit <= 0)
+    throw new Error(`Concurrency limit must be > 0, got ${limit}`);
+  const results: TResult[] = [];
   const shared = items.entries();
   async function worker(): Promise<void> {
     for (const [index, item] of shared) {
@@ -168,4 +219,15 @@ export async function mapWithConcurrency<T, R>(
   );
   await Promise.all(workers);
   return results;
+}
+
+/** Split `items` into consecutive chunks of at most `size` items. */
+export function chunked<TItem>(
+  items: readonly TItem[],
+  size: number,
+): TItem[][] {
+  return Array.from(
+    { length: Math.ceil(items.length / size) },
+    (_unused, index) => items.slice(index * size, (index + 1) * size),
+  );
 }

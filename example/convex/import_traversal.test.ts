@@ -1,9 +1,11 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { afterEach, assert, expect, test, vi } from "vitest";
+
+import { register } from "../../src/test.js";
+
 import { api } from "./_generated/api.js";
 import schema from "./schema.js";
-import { register } from "../../src/test.js";
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -13,11 +15,11 @@ function setup() {
   return t;
 }
 
-interface Route {
-  match: RegExp;
+type Route = {
   body: unknown;
+  match: RegExp;
   status?: number;
-}
+};
 
 function stubFetch(routes: Route[]): void {
   vi.stubGlobal("fetch", (url: string | URL): Promise<Response> => {
@@ -25,24 +27,25 @@ function stubFetch(routes: Route[]): void {
     const route = routes.find((r) => r.match.test(target));
     return Promise.resolve(
       new Response(JSON.stringify(route?.body ?? {}), {
-        status: route === undefined ? 404 : (route.status ?? 200),
         headers: { "content-type": "application/json" },
+        status: route === undefined ? 404 : (route.status ?? 200),
       }),
     );
   });
 }
 
 const TOKEN: Route = {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  body: { access_token: "tok", expires_in: 3600, token_type: "Bearer" },
   match: /accounts\.spotify\.com\/api\/token/,
-  body: { access_token: "tok", token_type: "Bearer", expires_in: 3600 },
 };
 const ARTIST: Route = {
+  body: { genres: ["house"], id: "a1", name: "Daft Punk", popularity: 80 },
   match: /\/v1\/artists\/a1$/,
-  body: { id: "a1", name: "Daft Punk", genres: ["house"], popularity: 80 },
 };
 
 async function configure(t: ReturnType<typeof setup>): Promise<void> {
-  await t.mutation(api.example.configure, {
+  await t.mutation(api.mutations.configure, {
     provider: "spotify",
     secrets: { clientId: "id", clientSecret: "secret" },
   });
@@ -54,20 +57,20 @@ test("importArtist by providerId promotes the artist + completes the request", a
   const t = setup();
   await configure(t);
   stubFetch([TOKEN, ARTIST]);
-  const result = await t.action(api.example.importArtist, {
-    provider: "spotify",
-    targetMode: "providerId",
-    providerId: "a1",
+  const result = await t.action(api.actions.importArtist, {
     mode: "import",
+    provider: "spotify",
+    providerId: "a1",
+    targetMode: "providerId",
   });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, {
+  const request = await t.query(api.queries.getImportRequest, {
     requestId: result.requestId,
   });
   assert(request);
   expect(request.status).toBe("completed");
   assert(request.resolvedArtistId);
-  const artist = await t.query(api.example.getArtist, {
+  const artist = await t.query(api.queries.getArtist, {
     id: request.resolvedArtistId,
   });
   assert(artist);
@@ -80,15 +83,17 @@ test("importArtist by name resolves via search then promotes", async () => {
   stubFetch([
     TOKEN,
     {
+      body: {
+        artists: { items: [{ genres: [], id: "a1", name: "Daft Punk" }] },
+      },
       match: /\/v1\/search\?.*q=daft/,
-      body: { artists: { items: [{ id: "a1", name: "Daft Punk", genres: [] }] } },
     },
     ARTIST,
   ]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
+    name: "daft",
     provider: "spotify",
     targetMode: "name",
-    name: "daft",
   });
   expect(result.status).toBe("completed");
 });
@@ -98,15 +103,15 @@ test("importArtist by name with no search hit fails the request", async () => {
   await configure(t);
   stubFetch([
     TOKEN,
-    { match: /\/v1\/search\?.*q=nope/, body: { artists: { items: [] } } },
+    { body: { artists: { items: [] } }, match: /\/v1\/search\?.*q=nope/ },
   ]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
+    name: "nope",
     provider: "spotify",
     targetMode: "name",
-    name: "nope",
   });
   expect(result.status).toBe("failed");
-  const request = await t.query(api.example.getImportRequest, {
+  const request = await t.query(api.queries.getImportRequest, {
     requestId: result.requestId,
   });
   assert(request);
@@ -118,7 +123,7 @@ test("importArtist by providerId with no providerId fails", async () => {
   const t = setup();
   await configure(t);
   stubFetch([TOKEN]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
     provider: "spotify",
     targetMode: "providerId",
   });
@@ -132,34 +137,39 @@ test("importArtist withTracks promotes the artist's ISRC-bearing top tracks", as
     TOKEN,
     ARTIST,
     {
-      match: /\/v1\/artists\/a1\/top-tracks/,
       body: {
         tracks: [
           {
+            artists: [{ id: "a1", name: "Justice" }],
+            // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+            external_ids: { isrc: "FR1234567890" },
             id: "t1",
             name: "Genesis",
-            artists: [{ id: "a1", name: "Justice" }],
-            external_ids: { isrc: "FR1234567890" },
           },
           // a market-edge track with no ISRC is skipped (can't be unified)
-          { id: "t2", name: "No ISRC", artists: [{ id: "a1", name: "Justice" }] },
+          {
+            artists: [{ id: "a1", name: "Justice" }],
+            id: "t2",
+            name: "No ISRC",
+          },
         ],
       },
+      match: /\/v1\/artists\/a1\/top-tracks/,
     },
   ]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
     withTracks: true,
   });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, {
+  const request = await t.query(api.queries.getImportRequest, {
     requestId: result.requestId,
   });
   assert(request);
   expect(request.resultSummary).toContain("+1 tracks");
-  const track = await t.query(api.example.getTrackByIsrc, {
+  const track = await t.query(api.queries.getTrackByIsrc, {
     isrc: "FR1234567890",
   });
   assert(track);
@@ -171,37 +181,60 @@ test("importArtist tracks:'all' still stores ISRC tracks when the ISRC lookup fa
   await configure(t);
   stubFetch([
     TOKEN,
-    { match: /\/v1\/artists\/a1\/albums/, body: { items: [{ id: "al1", name: "Discovery" }], total: 1 } },
     {
-      match: /\/v1\/albums\/al1/,
+      body: { items: [{ id: "al1", name: "Discovery" }], total: 1 },
+      match: /\/v1\/artists\/a1\/albums/,
+    },
+    {
       body: {
+        artists: [{ id: "a1", name: "Daft Punk" }],
         id: "al1",
         name: "Discovery",
-        artists: [{ id: "a1", name: "Daft Punk" }],
         tracks: {
           items: [
-            { id: "t1", name: "One More Time", artists: [{ id: "a1", name: "Daft Punk" }], external_ids: { isrc: "GBDUW0000001" } },
-            { id: "t2", name: "No ISRC", artists: [{ id: "a1", name: "Daft Punk" }] },
+            {
+              artists: [{ id: "a1", name: "Daft Punk" }],
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              external_ids: { isrc: "GBDUW0000001" },
+              id: "t1",
+              name: "One More Time",
+            },
+            {
+              artists: [{ id: "a1", name: "Daft Punk" }],
+              id: "t2",
+              name: "No ISRC",
+            },
           ],
           total: 2,
         },
       },
+      match: /\/v1\/albums\/al1/,
     },
     // The ISRC lookup for t2 fails with a non-retryable error.
-    { match: /\/v1\/tracks\?.*ids=t2/, status: 400, body: { error: { status: 400 } } },
+    {
+      body: { error: { status: 400 } },
+      match: /\/v1\/tracks\?.*ids=t2/,
+      status: 400,
+    },
     ARTIST,
   ]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
     tracks: "all",
   });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: result.requestId,
+  });
   assert(request?.resolvedArtistId);
-  expect(request.resultSummary).toContain("+1 tracks, tracks partial: ProviderHttpError: spotify API error 400");
-  const track = await t.query(api.example.getTrackByIsrc, { isrc: "GBDUW0000001" });
+  expect(request.resultSummary).toContain(
+    "+1 tracks, tracks partial: ProviderHttpError: spotify API error 400",
+  );
+  const track = await t.query(api.queries.getTrackByIsrc, {
+    isrc: "GBDUW0000001",
+  });
   assert(track);
   expect(track.artistIds[0]).toBe(request.resolvedArtistId);
 });
@@ -211,14 +244,14 @@ test("withTracks tolerates a tracks-step failure: artist completes, tracks parti
   await configure(t);
   // no top-tracks route -> the sub-step 404s, but the artist still imports
   stubFetch([TOKEN, ARTIST]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
     withTracks: true,
   });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, {
+  const request = await t.query(api.queries.getImportRequest, {
     requestId: result.requestId,
   });
   assert(request);
@@ -232,37 +265,39 @@ test("importArtist tracks:'all' promotes ISRC tracks across the artist's albums"
     TOKEN,
     ARTIST,
     {
-      match: /\/v1\/artists\/a1\/albums/,
       body: { items: [{ id: "al1", name: "Discovery" }], total: 1 },
+      match: /\/v1\/artists\/a1\/albums/,
     },
     {
-      match: /\/v1\/albums\/al1/,
       body: {
+        artists: [{ id: "a1", name: "Daft Punk" }],
         id: "al1",
         name: "Discovery",
-        artists: [{ id: "a1", name: "Daft Punk" }],
         tracks: {
           items: [
             {
+              artists: [{ id: "a1", name: "Daft Punk" }],
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              duration_ms: 320_000,
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              external_ids: { isrc: "GBALL00000001" },
               id: "t1",
               name: "One More Time",
-              artists: [{ id: "a1", name: "Daft Punk" }],
-              external_ids: { isrc: "GBALL00000001" },
-              duration_ms: 320_000,
             },
           ],
         },
       },
+      match: /\/v1\/albums\/al1/,
     },
   ]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
     tracks: "all",
   });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, {
+  const request = await t.query(api.queries.getImportRequest, {
     requestId: result.requestId,
   });
   assert(request);
@@ -274,48 +309,66 @@ test("importArtist tracks:'all' looks up the ISRC of album tracks that have none
   await configure(t);
   stubFetch([
     TOKEN,
-    { match: /\/v1\/artists\/a1\/albums/, body: { items: [{ id: "al1", name: "Discovery" }], total: 1 } },
     {
-      match: /\/v1\/albums\/al1/,
+      body: { items: [{ id: "al1", name: "Discovery" }], total: 1 },
+      match: /\/v1\/artists\/a1\/albums/,
+    },
+    {
       body: {
+        artists: [{ id: "a1", name: "Daft Punk" }],
         id: "al1",
         name: "Discovery",
-        artists: [{ id: "a1", name: "Daft Punk" }],
         // Spotify album tracks are simplified track objects: no external_ids.
         tracks: {
           items: [
-            { id: "t1", name: "One More Time", artists: [{ id: "a1", name: "Daft Punk" }, { id: "a2", name: "Romanthony" }] },
+            {
+              artists: [
+                { id: "a1", name: "Daft Punk" },
+                { id: "a2", name: "Romanthony" },
+              ],
+              id: "t1",
+              name: "One More Time",
+            },
           ],
           total: 1,
         },
       },
+      match: /\/v1\/albums\/al1/,
     },
     {
-      match: /\/v1\/tracks\?.*ids=t1/,
       body: {
         tracks: [
           {
+            artists: [
+              { id: "a1", name: "Daft Punk" },
+              { id: "a2", name: "Romanthony" },
+            ],
+            // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+            external_ids: { isrc: "GBDUW0000001" },
             id: "t1",
             name: "One More Time",
-            artists: [{ id: "a1", name: "Daft Punk" }, { id: "a2", name: "Romanthony" }],
-            external_ids: { isrc: "GBDUW0000001" },
           },
         ],
       },
+      match: /\/v1\/tracks\?.*ids=t1/,
     },
     ARTIST,
   ]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
     tracks: "all",
   });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: result.requestId,
+  });
   assert(request?.resolvedArtistId);
   expect(request.resultSummary).toContain("+1 tracks");
-  const track = await t.query(api.example.getTrackByIsrc, { isrc: "GBDUW0000001" });
+  const track = await t.query(api.queries.getTrackByIsrc, {
+    isrc: "GBDUW0000001",
+  });
   assert(track);
   // The imported artist comes first, then the other credited artists.
   expect(track.artistIds[0]).toBe(request.resolvedArtistId);
@@ -328,47 +381,72 @@ test("importing a track keeps the credited artist's provider entry and sync stat
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/artists\/a1$/,
       body: {
-        id: "a1",
-        name: "Justice",
-        genres: ["electro"],
-        popularity: 70,
-        images: [{ url: "https://img.example/justice.jpg" }],
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
         external_urls: { spotify: "https://open.spotify.com/artist/a1" },
+        genres: ["electro"],
+        id: "a1",
+        images: [{ url: "https://img.example/justice.jpg" }],
+        name: "Justice",
+        popularity: 70,
       },
+      match: /\/v1\/artists\/a1$/,
     },
     {
-      match: /\/v1\/tracks\/t1/,
       body: {
-        id: "t1",
-        name: "Genesis",
-        external_ids: { isrc: "FR1234567890" },
         artists: [
           { id: "a1", name: "Justice" },
           { id: "a9", name: "Newcomer" },
         ],
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+        external_ids: { isrc: "FR1234567890" },
+        id: "t1",
+        name: "Genesis",
       },
+      match: /\/v1\/tracks\/t1/,
     },
   ]);
-  const imported = await t.action(api.example.importArtist, { provider: "spotify", targetMode: "providerId", providerId: "a1" });
-  const request = await t.query(api.example.getImportRequest, { requestId: imported.requestId });
+  const imported = await t.action(api.actions.importArtist, {
+    provider: "spotify",
+    providerId: "a1",
+    targetMode: "providerId",
+  });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: imported.requestId,
+  });
   assert(request?.resolvedArtistId);
-  const before = await t.query(api.example.getArtist, { id: request.resolvedArtistId });
+  const before = await t.query(api.queries.getArtist, {
+    id: request.resolvedArtistId,
+  });
   assert(before);
-  expect(before.providers[0]).toMatchObject({ imageUrl: "https://img.example/justice.jpg", popularity: 70 });
+  expect(before.providers[0]).toMatchObject({
+    imageUrl: "https://img.example/justice.jpg",
+    popularity: 70,
+  });
 
-  await t.action(api.example.importTrack, { provider: "spotify", providerId: "t1" });
-  const after = await t.query(api.example.getArtist, { id: request.resolvedArtistId });
+  await t.action(api.actions.importTrack, {
+    provider: "spotify",
+    providerId: "t1",
+  });
+  const after = await t.query(api.queries.getArtist, {
+    id: request.resolvedArtistId,
+  });
   assert(after);
   expect(after.providers).toEqual(before.providers);
   expect(after.nextSyncAt).toBe(before.nextSyncAt);
   // A credited artist the catalog did not have is still created and linked.
-  const track = await t.query(api.example.getTrackByIsrc, { isrc: "FR1234567890" });
+  const track = await t.query(api.queries.getTrackByIsrc, {
+    isrc: "FR1234567890",
+  });
   assert(track);
   expect(track.artistIds).toHaveLength(2);
-  const newcomer = await t.query(api.example.getArtist, { id: track.artistIds[1] ?? request.resolvedArtistId });
-  expect(newcomer).toMatchObject({ name: "Newcomer", providers: [{ provider: "spotify", providerId: "a9" }] });
+  const newcomer = await t.query(api.queries.getArtist, {
+    id: track.artistIds[1] ?? request.resolvedArtistId,
+  });
+  expect(newcomer).toMatchObject({
+    name: "Newcomer",
+    providers: [{ provider: "spotify", providerId: "a9" }],
+  });
 });
 
 test("a credited artist found by name gains this provider's entry only when it has none", async () => {
@@ -376,43 +454,61 @@ test("a credited artist found by name gains this provider's entry only when it h
   await configure(t);
   // Same names as the credits below, from Apple (no Spotify entry) and from
   // another Spotify id (already has a Spotify entry).
-  const fromApple = await t.mutation(api.example.upsertArtist, {
-    provider: "apple",
+  const fromApple = await t.mutation(api.mutations.upsertArtist, {
     externalId: "ap-1",
-    value: { name: "Justice", genres: ["electro"], imageUrl: "https://img.example/apple.jpg" },
+    provider: "apple",
+    value: {
+      genres: ["electro"],
+      imageUrl: "https://img.example/apple.jpg",
+      name: "Justice",
+    },
   });
-  const otherSpotify = await t.mutation(api.example.upsertArtist, {
-    provider: "spotify",
+  const otherSpotify = await t.mutation(api.mutations.upsertArtist, {
     externalId: "sp-old",
-    value: { name: "Uffie", genres: [], imageUrl: "https://img.example/uffie.jpg" },
+    provider: "spotify",
+    value: {
+      genres: [],
+      imageUrl: "https://img.example/uffie.jpg",
+      name: "Uffie",
+    },
   });
-  const appleBefore = await t.query(api.example.getArtist, { id: fromApple });
-  const uffieBefore = await t.query(api.example.getArtist, { id: otherSpotify });
+  const appleBefore = await t.query(api.queries.getArtist, { id: fromApple });
+  const uffieBefore = await t.query(api.queries.getArtist, {
+    id: otherSpotify,
+  });
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/tracks\/t1/,
       body: {
-        id: "t1",
-        name: "Genesis",
-        external_ids: { isrc: "FR1234567890" },
         artists: [
           { id: "a1", name: "Justice" },
           { id: "a2", name: "Uffie" },
         ],
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+        external_ids: { isrc: "FR1234567890" },
+        id: "t1",
+        name: "Genesis",
       },
+      match: /\/v1\/tracks\/t1/,
     },
   ]);
-  await t.action(api.example.importTrack, { provider: "spotify", providerId: "t1" });
-  const track = await t.query(api.example.getTrackByIsrc, { isrc: "FR1234567890" });
+  await t.action(api.actions.importTrack, {
+    provider: "spotify",
+    providerId: "t1",
+  });
+  const track = await t.query(api.queries.getTrackByIsrc, {
+    isrc: "FR1234567890",
+  });
   expect(track?.artistIds).toEqual([fromApple, otherSpotify]);
-  const apple = await t.query(api.example.getArtist, { id: fromApple });
+  const apple = await t.query(api.queries.getArtist, { id: fromApple });
   expect(apple?.providers).toEqual([
     ...(appleBefore?.providers ?? []),
-    { provider: "spotify", providerId: "a1", genres: [] },
+    { genres: [], provider: "spotify", providerId: "a1" },
   ]);
   expect(apple?.nextSyncAt).toBe(appleBefore?.nextSyncAt);
-  expect(await t.query(api.example.getArtist, { id: otherSpotify })).toEqual(uffieBefore);
+  expect(await t.query(api.queries.getArtist, { id: otherSpotify })).toEqual(
+    uffieBefore,
+  );
 });
 
 test("importTrack promotes the track + its credited artists (with + without id)", async () => {
@@ -421,24 +517,25 @@ test("importTrack promotes the track + its credited artists (with + without id)"
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/tracks\/t1/,
       body: {
-        id: "t1",
-        name: "Genesis",
-        external_ids: { isrc: "FR1234567890" },
         artists: [
           { id: "a1", name: "Justice" },
           { name: "Uncredited" }, // no id -> skipped as a relation
         ],
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+        external_ids: { isrc: "FR1234567890" },
+        id: "t1",
+        name: "Genesis",
       },
+      match: /\/v1\/tracks\/t1/,
     },
   ]);
-  const result = await t.action(api.example.importTrack, {
+  const result = await t.action(api.actions.importTrack, {
     provider: "spotify",
     providerId: "t1",
   });
   expect(result.status).toBe("completed");
-  const track = await t.query(api.example.getTrackByIsrc, {
+  const track = await t.query(api.queries.getTrackByIsrc, {
     isrc: "FR1234567890",
   });
   assert(track);
@@ -452,53 +549,73 @@ test("importPlaylist promotes ISRC tracks + ENRICHES the ISRC-less ones", async 
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/playlists\/p1/,
       body: {
         id: "p1",
         name: "Top Hits",
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
         owner: { display_name: "Spotify" },
         tracks: {
           items: [
             {
               track: {
+                artists: [{ id: "a1", name: "Justice" }],
+                // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+                external_ids: { isrc: "FR1234567890" },
                 id: "t1",
                 name: "Genesis",
-                artists: [{ id: "a1", name: "Justice" }],
-                external_ids: { isrc: "FR1234567890" },
               },
             },
             // ISRC-less tracks trigger enrichment via GET /tracks
-            { track: { id: "t2", name: "NoIsrc", artists: [{ id: "a1", name: "X" }] } },
-            { track: { id: "t3", name: "StillNoIsrc", artists: [{ id: "a1", name: "X" }] } },
+            {
+              track: {
+                artists: [{ id: "a1", name: "X" }],
+                id: "t2",
+                name: "NoIsrc",
+              },
+            },
+            {
+              track: {
+                artists: [{ id: "a1", name: "X" }],
+                id: "t3",
+                name: "StillNoIsrc",
+              },
+            },
             { track: null },
           ],
         },
       },
+      match: /\/v1\/playlists\/p1/,
     },
     {
-      // enrichment: t2 recovers an ISRC, t3 still lacks one (dropped)
-      match: /\/v1\/tracks\?.*ids=t2/,
       body: {
         tracks: [
-          { id: "t2", name: "NoIsrc", artists: [{ id: "a1", name: "X" }], external_ids: { isrc: "ENRICHED0001" } },
-          { id: "t3", name: "StillNoIsrc", artists: [{ id: "a1", name: "X" }] },
+          {
+            artists: [{ id: "a1", name: "X" }],
+            // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+            external_ids: { isrc: "ENRICHED0001" },
+            id: "t2",
+            name: "NoIsrc",
+          },
+          { artists: [{ id: "a1", name: "X" }], id: "t3", name: "StillNoIsrc" },
         ],
       },
+      // enrichment: t2 recovers an ISRC, t3 still lacks one (dropped)
+      match: /\/v1\/tracks\?.*ids=t2/,
     },
   ]);
-  const result = await t.action(api.example.importPlaylist, {
+  const result = await t.action(api.actions.importPlaylist, {
     provider: "spotify",
     providerId: "p1",
   });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, {
+  const request = await t.query(api.queries.getImportRequest, {
     requestId: result.requestId,
   });
   assert(request);
   // t1 (had ISRC) + t2 (enriched) = 2; t3 stays ISRC-less and is dropped
   expect(request.resultSummary).toContain("2 tracks");
   assert(request.resolvedPlaylistId);
-  const playlist = await t.query(api.example.getPlaylist, {
+  const playlist = await t.query(api.queries.getPlaylist, {
     id: request.resolvedPlaylistId,
   });
   assert(playlist);
@@ -509,21 +626,53 @@ test("importPlaylist promotes ISRC tracks + ENRICHES the ISRC-less ones", async 
 test("importPlaylist reads the items / item shape, and a metadata-only answer keeps the stored tracks", async () => {
   const t = setup();
   await configure(t);
-  const entry = { id: "t1", name: "Genesis", artists: [{ id: "a1", name: "Justice" }], external_ids: { isrc: "FR1234567890" } };
-  stubFetch([TOKEN, { match: /\/v1\/playlists\/p1/, body: { id: "p1", name: "Mine", items: { items: [{ item: entry }], total: 1 } } }]);
-  const first = await t.action(api.example.importPlaylist, { provider: "spotify", providerId: "p1" });
-  const request = await t.query(api.example.getImportRequest, { requestId: first.requestId });
+  const entry = {
+    artists: [{ id: "a1", name: "Justice" }],
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+    external_ids: { isrc: "FR1234567890" },
+    id: "t1",
+    name: "Genesis",
+  };
+  stubFetch([
+    TOKEN,
+    {
+      body: {
+        id: "p1",
+        items: { items: [{ item: entry }], total: 1 },
+        name: "Mine",
+      },
+      match: /\/v1\/playlists\/p1/,
+    },
+  ]);
+  const first = await t.action(api.actions.importPlaylist, {
+    provider: "spotify",
+    providerId: "p1",
+  });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: first.requestId,
+  });
   assert(request?.resolvedPlaylistId);
-  expect(await t.query(api.example.getPlaylist, { id: request.resolvedPlaylistId })).toMatchObject({
-    trackIds: [expect.any(String)],
+  expect(
+    await t.query(api.queries.getPlaylist, { id: request.resolvedPlaylistId }),
+  ).toMatchObject({
     membershipComplete: true,
+    trackIds: [expect.any(String)],
   });
   // Spotify sends metadata only (no item list): the playlist is partial, not emptied.
-  stubFetch([TOKEN, { match: /\/v1\/playlists\/p1/, body: { id: "p1", name: "Mine" } }]);
-  await t.action(api.example.importPlaylist, { provider: "spotify", providerId: "p1", mode: "refresh" });
-  expect(await t.query(api.example.getPlaylist, { id: request.resolvedPlaylistId })).toMatchObject({
-    trackIds: [expect.any(String)],
+  stubFetch([
+    TOKEN,
+    { body: { id: "p1", name: "Mine" }, match: /\/v1\/playlists\/p1/ },
+  ]);
+  await t.action(api.actions.importPlaylist, {
+    mode: "refresh",
+    provider: "spotify",
+    providerId: "p1",
+  });
+  expect(
+    await t.query(api.queries.getPlaylist, { id: request.resolvedPlaylistId }),
+  ).toMatchObject({
     membershipComplete: false,
+    trackIds: [expect.any(String)],
   });
 });
 
@@ -534,7 +683,6 @@ test("importPlaylist skips enrichment when every track already has an ISRC", asy
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/playlists\/p2/,
       body: {
         id: "p2",
         name: "AllISRC",
@@ -542,18 +690,20 @@ test("importPlaylist skips enrichment when every track already has an ISRC", asy
           items: [
             {
               track: {
+                artists: [{ id: "a1", name: "Justice" }],
+                // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+                external_ids: { isrc: "FR1234567890" },
                 id: "t1",
                 name: "Genesis",
-                artists: [{ id: "a1", name: "Justice" }],
-                external_ids: { isrc: "FR1234567890" },
               },
             },
           ],
         },
       },
+      match: /\/v1\/playlists\/p2/,
     },
   ]);
-  const result = await t.action(api.example.importPlaylist, {
+  const result = await t.action(api.actions.importPlaylist, {
     provider: "spotify",
     providerId: "p2",
   });
@@ -565,25 +715,30 @@ test("importPlaylist on a provider without batch fetch drops ISRC-less tracks", 
   // Deezer is no-auth + has no getSeveralTracks; an ISRC-less track is dropped
   stubFetch([
     {
-      match: /api\.deezer\.com\/playlist\/5/,
       body: {
         id: 5,
         title: "Deezer PL",
         tracks: {
           data: [
-            { id: 1, title: "Has ISRC", isrc: "DE0000000001", artist: { id: 9, name: "X" } },
-            { id: 2, title: "No ISRC", artist: { id: 9, name: "X" } },
+            {
+              artist: { id: 9, name: "X" },
+              id: 1,
+              isrc: "DE0000000001",
+              title: "Has ISRC",
+            },
+            { artist: { id: 9, name: "X" }, id: 2, title: "No ISRC" },
           ],
         },
       },
+      match: /api\.deezer\.com\/playlist\/5/,
     },
   ]);
-  const result = await t.action(api.example.importPlaylist, {
+  const result = await t.action(api.actions.importPlaylist, {
     provider: "deezer",
     providerId: "5",
   });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, {
+  const request = await t.query(api.queries.getImportRequest, {
     requestId: result.requestId,
   });
   assert(request);
@@ -596,25 +751,41 @@ test("importPlaylist caps tracks at the given limit", async () => {
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/playlists\/p3/,
       body: {
         id: "p3",
         name: "Big",
         tracks: {
           items: [
-            { track: { id: "t1", name: "A", artists: [], external_ids: { isrc: "GBLIM0000001" } } },
-            { track: { id: "t2", name: "B", artists: [], external_ids: { isrc: "GBLIM0000002" } } },
+            {
+              track: {
+                artists: [],
+                // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+                external_ids: { isrc: "GBLIM0000001" },
+                id: "t1",
+                name: "A",
+              },
+            },
+            {
+              track: {
+                artists: [],
+                // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+                external_ids: { isrc: "GBLIM0000002" },
+                id: "t2",
+                name: "B",
+              },
+            },
           ],
         },
       },
+      match: /\/v1\/playlists\/p3/,
     },
   ]);
-  const result = await t.action(api.example.importPlaylist, {
+  const result = await t.action(api.actions.importPlaylist, {
+    limit: 1,
     provider: "spotify",
     providerId: "p3",
-    limit: 1,
   });
-  const request = await t.query(api.example.getImportRequest, {
+  const request = await t.query(api.queries.getImportRequest, {
     requestId: result.requestId,
   });
   assert(request);
@@ -625,7 +796,7 @@ test("importPlaylist with no providerId fails", async () => {
   const t = setup();
   await configure(t);
   stubFetch([TOKEN]);
-  const result = await t.action(api.example.importPlaylist, {
+  const result = await t.action(api.actions.importPlaylist, {
     provider: "spotify",
     providerId: "",
   });
@@ -636,7 +807,7 @@ test("importTrack with no providerId fails", async () => {
   const t = setup();
   await configure(t);
   stubFetch([TOKEN]);
-  const result = await t.action(api.example.importTrack, {
+  const result = await t.action(api.actions.importTrack, {
     provider: "spotify",
     providerId: "",
   });
@@ -647,17 +818,17 @@ test("re-importing the same artist keeps a single catalog row", async () => {
   const t = setup();
   await configure(t);
   stubFetch([TOKEN, ARTIST]);
-  await t.action(api.example.importArtist, {
+  await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
   });
-  await t.action(api.example.importArtist, {
+  await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
   });
-  const found = await t.query(api.example.searchArtists, { query: "Daft" });
+  const found = await t.query(api.queries.searchArtists, { query: "Daft" });
   expect(found).toHaveLength(1);
 });
 
@@ -667,32 +838,60 @@ test("importAlbum promotes ISRC tracks (+enrich) + artists + stores the album", 
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/albums\/al1/,
       body: {
+        artists: [{ id: "a1", name: "Daft Punk" }],
         id: "al1",
         name: "Discovery",
-        artists: [{ id: "a1", name: "Daft Punk" }],
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
         release_date: "2001-03-12",
         tracks: {
           items: [
-            { id: "t1", name: "One More Time", artists: [{ id: "a1", name: "Daft Punk" }], external_ids: { isrc: "GBALB0000001" } },
-            { id: "t2", name: "Aerodynamic", artists: [{ id: "a1", name: "Daft Punk" }] },
+            {
+              artists: [{ id: "a1", name: "Daft Punk" }],
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              external_ids: { isrc: "GBALB0000001" },
+              id: "t1",
+              name: "One More Time",
+            },
+            {
+              artists: [{ id: "a1", name: "Daft Punk" }],
+              id: "t2",
+              name: "Aerodynamic",
+            },
           ],
         },
       },
+      match: /\/v1\/albums\/al1/,
     },
     {
+      body: {
+        tracks: [
+          {
+            artists: [{ id: "a1", name: "Daft Punk" }],
+            // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+            external_ids: { isrc: "GBALB0000002" },
+            id: "t2",
+            name: "Aerodynamic",
+          },
+        ],
+      },
       match: /\/v1\/tracks\?.*ids=t2/,
-      body: { tracks: [{ id: "t2", name: "Aerodynamic", artists: [{ id: "a1", name: "Daft Punk" }], external_ids: { isrc: "GBALB0000002" } }] },
     },
   ]);
-  const result = await t.action(api.example.importAlbum, { provider: "spotify", providerId: "al1" });
+  const result = await t.action(api.actions.importAlbum, {
+    provider: "spotify",
+    providerId: "al1",
+  });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: result.requestId,
+  });
   assert(request);
   expect(request.resultSummary).toContain("2 tracks");
   assert(request.resolvedAlbumId);
-  const album = await t.query(api.example.getAlbum, { id: request.resolvedAlbumId });
+  const album = await t.query(api.queries.getAlbum, {
+    id: request.resolvedAlbumId,
+  });
   assert(album);
   expect(album.title).toBe("Discovery");
   expect(album.trackIds).toHaveLength(2);
@@ -705,23 +904,47 @@ test("importAlbum looks tracks up one by one when the batch endpoint answers 403
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/albums\/al1/,
       body: {
+        artists: [{ id: "a1", name: "Daft Punk" }],
         id: "al1",
         name: "Discovery",
-        artists: [{ id: "a1", name: "Daft Punk" }],
-        tracks: { items: [{ id: "t2", name: "Aerodynamic", artists: [{ id: "a1", name: "Daft Punk" }] }], total: 1 },
+        tracks: {
+          items: [
+            {
+              artists: [{ id: "a1", name: "Daft Punk" }],
+              id: "t2",
+              name: "Aerodynamic",
+            },
+          ],
+          total: 1,
+        },
       },
+      match: /\/v1\/albums\/al1/,
     },
-    { match: /\/v1\/tracks\?.*ids=/, status: 403, body: { error: { status: 403, message: "Forbidden" } } },
     {
+      body: { error: { message: "Forbidden", status: 403 } },
+      match: /\/v1\/tracks\?.*ids=/,
+      status: 403,
+    },
+    {
+      body: {
+        artists: [{ id: "a1", name: "Daft Punk" }],
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+        external_ids: { isrc: "GBALB0000002" },
+        id: "t2",
+        name: "Aerodynamic",
+      },
       match: /\/v1\/tracks\/t2/,
-      body: { id: "t2", name: "Aerodynamic", artists: [{ id: "a1", name: "Daft Punk" }], external_ids: { isrc: "GBALB0000002" } },
     },
   ]);
-  const result = await t.action(api.example.importAlbum, { provider: "spotify", providerId: "al1" });
+  const result = await t.action(api.actions.importAlbum, {
+    provider: "spotify",
+    providerId: "al1",
+  });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: result.requestId,
+  });
   expect(request?.resultSummary).toContain("1 tracks");
 });
 
@@ -731,19 +954,37 @@ test("importAlbum still fails as a whole when the ISRC lookup fails", async () =
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/albums\/al1/,
       body: {
+        artists: [{ id: "a1", name: "Daft Punk" }],
         id: "al1",
         name: "Discovery",
-        artists: [{ id: "a1", name: "Daft Punk" }],
-        tracks: { items: [{ id: "t2", name: "Aerodynamic", artists: [{ id: "a1", name: "Daft Punk" }] }], total: 1 },
+        tracks: {
+          items: [
+            {
+              artists: [{ id: "a1", name: "Daft Punk" }],
+              id: "t2",
+              name: "Aerodynamic",
+            },
+          ],
+          total: 1,
+        },
       },
+      match: /\/v1\/albums\/al1/,
     },
-    { match: /\/v1\/tracks\?.*ids=/, status: 400, body: { error: { status: 400 } } },
+    {
+      body: { error: { status: 400 } },
+      match: /\/v1\/tracks\?.*ids=/,
+      status: 400,
+    },
   ]);
-  const result = await t.action(api.example.importAlbum, { provider: "spotify", providerId: "al1" });
+  const result = await t.action(api.actions.importAlbum, {
+    provider: "spotify",
+    providerId: "al1",
+  });
   expect(result.status).toBe("failed");
-  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: result.requestId,
+  });
   expect(request?.errorSummary).toContain("spotify API error 400");
 });
 
@@ -751,7 +992,10 @@ test("importAlbum with no providerId fails", async () => {
   const t = setup();
   await configure(t);
   stubFetch([TOKEN]);
-  const result = await t.action(api.example.importAlbum, { provider: "spotify", providerId: "" });
+  const result = await t.action(api.actions.importAlbum, {
+    provider: "spotify",
+    providerId: "",
+  });
   expect(result.status).toBe("failed");
 });
 
@@ -762,22 +1006,40 @@ test("importAlbum caps tracks at the limit (every track already has an ISRC)", a
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/albums\/al2/,
       body: {
+        artists: [{ id: "a1", name: "X" }],
         id: "al2",
         name: "Capped",
-        artists: [{ id: "a1", name: "X" }],
         tracks: {
           items: [
-            { id: "t1", name: "A", artists: [], external_ids: { isrc: "GBCAP0000001" } },
-            { id: "t2", name: "B", artists: [], external_ids: { isrc: "GBCAP0000002" } },
+            {
+              artists: [],
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              external_ids: { isrc: "GBCAP0000001" },
+              id: "t1",
+              name: "A",
+            },
+            {
+              artists: [],
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              external_ids: { isrc: "GBCAP0000002" },
+              id: "t2",
+              name: "B",
+            },
           ],
         },
       },
+      match: /\/v1\/albums\/al2/,
     },
   ]);
-  const result = await t.action(api.example.importAlbum, { provider: "spotify", providerId: "al2", limit: 1 });
-  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  const result = await t.action(api.actions.importAlbum, {
+    limit: 1,
+    provider: "spotify",
+    providerId: "al2",
+  });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: result.requestId,
+  });
   assert(request);
   expect(request.resultSummary).toContain("1 tracks");
 });
@@ -786,20 +1048,32 @@ test("importAlbum on a provider without batch fetch drops ISRC-less tracks", asy
   const t = setup();
   stubFetch([
     {
-      match: /api\.deezer\.com\/album\/9/,
       body: {
+        artist: { id: 1, name: "X" },
         id: 9,
         title: "Deezer Album",
-        artist: { id: 1, name: "X" },
-        tracks: { data: [
-          { id: 1, title: "Has ISRC", isrc: "DEALB0000001", artist: { id: 1, name: "X" } },
-          { id: 2, title: "No ISRC", artist: { id: 1, name: "X" } },
-        ] },
+        tracks: {
+          data: [
+            {
+              artist: { id: 1, name: "X" },
+              id: 1,
+              isrc: "DEALB0000001",
+              title: "Has ISRC",
+            },
+            { artist: { id: 1, name: "X" }, id: 2, title: "No ISRC" },
+          ],
+        },
       },
+      match: /api\.deezer\.com\/album\/9/,
     },
   ]);
-  const result = await t.action(api.example.importAlbum, { provider: "deezer", providerId: "9" });
-  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  const result = await t.action(api.actions.importAlbum, {
+    provider: "deezer",
+    providerId: "9",
+  });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: result.requestId,
+  });
   assert(request);
   expect(request.resultSummary).toContain("1 tracks");
 });
@@ -810,27 +1084,33 @@ test("importTrack withAlbum also imports the track's album", async () => {
   stubFetch([
     TOKEN,
     {
-      match: /\/v1\/tracks\/t1/,
       body: {
+        album: { id: "al1", images: [], name: "Discovery" },
+        artists: [{ id: "a1", name: "Daft Punk" }],
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+        external_ids: { isrc: "GBWAL0000001" },
         id: "t1",
         name: "One More Time",
-        external_ids: { isrc: "GBWAL0000001" },
-        artists: [{ id: "a1", name: "Daft Punk" }],
-        album: { id: "al1", name: "Discovery", images: [] },
       },
+      match: /\/v1\/tracks\/t1/,
     },
     {
+      body: {
+        artists: [{ id: "a1", name: "Daft Punk" }],
+        id: "al1",
+        name: "Discovery",
+        tracks: { items: [] },
+      },
       match: /\/v1\/albums\/al1/,
-      body: { id: "al1", name: "Discovery", artists: [{ id: "a1", name: "Daft Punk" }], tracks: { items: [] } },
     },
   ]);
-  const result = await t.action(api.example.importTrack, {
+  const result = await t.action(api.actions.importTrack, {
     provider: "spotify",
     providerId: "t1",
     withAlbum: true,
   });
   expect(result.status).toBe("completed");
-  const album = await t.query(api.example.getAlbumByProvider, {
+  const album = await t.query(api.queries.getAlbumByProvider, {
     provider: "spotify",
     providerId: "al1",
   });
@@ -844,11 +1124,17 @@ test("importTrack withAlbum is a no-op when the track has no album", async () =>
   stubFetch([
     TOKEN,
     {
+      body: {
+        artists: [],
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+        external_ids: { isrc: "GBWAL0000002" },
+        id: "t2",
+        name: "Standalone",
+      },
       match: /\/v1\/tracks\/t2/,
-      body: { id: "t2", name: "Standalone", external_ids: { isrc: "GBWAL0000002" }, artists: [] },
     },
   ]);
-  const result = await t.action(api.example.importTrack, {
+  const result = await t.action(api.actions.importTrack, {
     provider: "spotify",
     providerId: "t2",
     withAlbum: true,
@@ -859,57 +1145,65 @@ test("importTrack withAlbum is a no-op when the track has no album", async () =>
 test("an entry point attaches to an in-flight request instead of re-running", async () => {
   const t = setup();
   // pre-seed an active (queued) request the importArtist call will collapse onto
-  const seeded = await t.mutation(api.example.createImportRequest, {
+  const seeded = await t.mutation(api.mutations.createImportRequest, {
     entityType: "artist",
-    requestType: "import",
-    targetMode: "providerId",
-    providerScope: "spotify",
     provider: "spotify",
     providerId: "a1",
+    providerScope: "spotify",
+    requestType: "import",
+    targetMode: "providerId",
   });
   expect(seeded.deduped).toBe(false);
   // no creds + no fetch stub: a dedup attach must NOT run the traversal
-  const res = await t.action(api.example.importArtist, {
+  const response = await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
   });
-  expect(res.requestId).toBe(seeded.requestId);
-  expect(res.status).toBe("queued"); // the active request's status, not re-run
+  expect(response.requestId).toBe(seeded.requestId);
+  expect(response.status).toBe("queued"); // the active request's status, not re-run
 });
 
 test("importArtist tracks:'all' promotes more tracks than one upsert batch holds", async () => {
   const t = setup();
   await configure(t);
-  const items = Array.from({ length: 120 }, (_, i) => ({
-    id: `bt${String(i)}`,
-    name: `Batch ${String(i)}`,
+  const items = Array.from({ length: 120 }, (_, index) => ({
     artists: [{ id: "a1", name: "Daft Punk" }],
-    external_ids: { isrc: `GBBAT${String(i).padStart(7, "0")}` },
+    // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+    external_ids: { isrc: `GBBAT${String(index).padStart(7, "0")}` },
+    id: `bt${String(index)}`,
+    name: `Batch ${String(index)}`,
   }));
   stubFetch([
     TOKEN,
     ARTIST,
     {
-      match: /\/v1\/artists\/a1\/albums/,
       body: { items: [{ id: "al9", name: "Big" }], total: 1 },
+      match: /\/v1\/artists\/a1\/albums/,
     },
     {
+      body: {
+        artists: [{ id: "a1", name: "Daft Punk" }],
+        id: "al9",
+        name: "Big",
+        tracks: { items },
+      },
       match: /\/v1\/albums\/al9/,
-      body: { id: "al9", name: "Big", artists: [{ id: "a1", name: "Daft Punk" }], tracks: { items } },
     },
   ]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
     tracks: "all",
   });
-  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: result.requestId,
+  });
   assert(request);
   expect(request.resultSummary).toContain("+120 tracks");
   for (const index of [0, 49, 50, 119]) {
-    const row = await t.query(api.example.getTrackByIsrc, {
+    const row = await t.query(api.queries.getTrackByIsrc, {
       isrc: `GBBAT${String(index).padStart(7, "0")}`,
     });
     assert(row);
@@ -920,33 +1214,52 @@ test("importArtist tracks:'all' promotes more tracks than one upsert batch holds
 test("a track that fails to upsert marks tracks partial while the rest are promoted", async () => {
   const t = setup();
   await configure(t);
-  await t.mutation(api.example.upsertTrack, {
-    provider: "spotify",
+  await t.mutation(api.mutations.upsertTrack, {
     externalId: "t1",
-    value: { title: "Old", artists: [], genres: [], isrc: "FR0000000001" },
+    provider: "spotify",
+    value: { artists: [], genres: [], isrc: "FR0000000001", title: "Old" },
   });
   stubFetch([
     TOKEN,
     ARTIST,
     {
-      match: /\/v1\/artists\/a1\/top-tracks/,
       body: {
         tracks: [
-          { id: "t1", name: "Moved", artists: [{ id: "a1", name: "Justice" }], external_ids: { isrc: "FR0000000002" } },
-          { id: "t3", name: "Fine", artists: [{ id: "a1", name: "Justice" }], external_ids: { isrc: "FR0000000003" } },
+          {
+            artists: [{ id: "a1", name: "Justice" }],
+            // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+            external_ids: { isrc: "FR0000000002" },
+            id: "t1",
+            name: "Moved",
+          },
+          {
+            artists: [{ id: "a1", name: "Justice" }],
+            // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+            external_ids: { isrc: "FR0000000003" },
+            id: "t3",
+            name: "Fine",
+          },
         ],
       },
+      match: /\/v1\/artists\/a1\/top-tracks/,
     },
   ]);
-  const result = await t.action(api.example.importArtist, {
+  const result = await t.action(api.actions.importArtist, {
     provider: "spotify",
-    targetMode: "providerId",
     providerId: "a1",
+    targetMode: "providerId",
     withTracks: true,
   });
   expect(result.status).toBe("completed");
-  const request = await t.query(api.example.getImportRequest, { requestId: result.requestId });
+  const request = await t.query(api.queries.getImportRequest, {
+    requestId: result.requestId,
+  });
   assert(request);
-  expect(request.resultSummary).toMatch(/tracks partial: Error: .*changed ISRC/);
-  expect((await t.query(api.example.getTrackByIsrc, { isrc: "FR0000000003" }))?.title).toBe("Fine");
+  expect(request.resultSummary).toMatch(
+    /tracks partial: Error: .*changed ISRC/,
+  );
+  const trackByIsrc = await t.query(api.queries.getTrackByIsrc, {
+    isrc: "FR0000000003",
+  });
+  expect(trackByIsrc?.title).toBe("Fine");
 });

@@ -1,6 +1,6 @@
-import { defineComponent } from "convex/server";
 import actionCache from "@convex-dev/action-cache/convex.config";
 import rateLimiter from "@convex-dev/rate-limiter/convex.config";
+import { defineComponent } from "convex/server";
 
 /** Component definition. Mount it with `app.use(music)` in `convex/convex.config.ts`. */
 const component = defineComponent("music");
@@ -13,7 +13,7 @@ const component = defineComponent("music");
  *
  * The import traversal is a bounded fetch→upsert fan-out run inline in one action,
  * with the request lifecycle tracked in the component's own `importRequests` table
- * (a control-plane status machine, enforced by `imports/state.ts`). It is not
+ * (a control-plane status machine, enforced by `imports/state.ts`). This is not
  * durable, resumable, multi-step orchestration, so it does NOT compose
  * `@convex-dev/workflow`/`workpool`; in-action batch concurrency is bounded with
  * `mapWithConcurrency`. A workflow-backed durable traversal is a future option if

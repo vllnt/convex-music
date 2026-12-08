@@ -4,115 +4,128 @@
  * schema, never these.
  */
 
-export interface SpotifyImage {
+export type SpotifyImage = {
+  height?: null | number;
   url: string;
-  height?: number | null;
-  width?: number | null;
-}
+  width?: null | number;
+};
 
-export interface SpotifyExternalUrls {
+export type SpotifyExternalUrls = {
   spotify?: string;
-}
+};
 
-export interface SpotifyArtist {
-  id: string;
-  name: string;
-  genres?: string[];
-  popularity?: number;
-  images?: SpotifyImage[];
+export type SpotifyArtist = {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
   external_urls?: SpotifyExternalUrls;
-}
+  genres?: string[];
+  id: string;
+  images?: SpotifyImage[];
+  name: string;
+  popularity?: number;
+};
 
 /** The reduced artist object embedded in a track/album. */
-export interface SpotifyArtistRef {
+export type SpotifyArtistRef = {
   id: string;
   name: string;
-}
+};
 
-export interface SpotifyAlbum {
-  id: string;
-  name: string;
-  images?: SpotifyImage[];
-  release_date?: string;
-  external_urls?: SpotifyExternalUrls;
-  total_tracks?: number;
+export type SpotifyAlbum = {
   artists?: SpotifyArtistRef[];
-}
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  external_urls?: SpotifyExternalUrls;
+  id: string;
+  images?: SpotifyImage[];
+  name: string;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  release_date?: string;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  total_tracks?: number;
+};
 
-export interface SpotifyTrack {
+export type SpotifyTrack = {
+  album?: SpotifyAlbum;
+  artists: SpotifyArtistRef[];
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  duration_ms?: number;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  external_ids?: { isrc?: string };
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  external_urls?: SpotifyExternalUrls;
   id: string;
   name: string;
   popularity?: number;
-  duration_ms?: number;
-  preview_url?: string | null;
-  external_urls?: SpotifyExternalUrls;
-  external_ids?: { isrc?: string };
-  artists: SpotifyArtistRef[];
-  album?: SpotifyAlbum;
-}
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  preview_url?: null | string;
+};
 
-export interface SpotifyTokenResponse {
+export type SpotifyTokenResponse = {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
   access_token: string;
-  token_type: string;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
   expires_in: number;
-}
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  token_type: string;
+};
 
-export interface SpotifySearchResponse {
+export type SpotifySearchResponse = {
   artists?: { items: SpotifyArtist[] };
   tracks?: { items: SpotifyTrack[] };
-}
+};
 
-export interface SpotifySeveralTracksResponse {
-  tracks: Array<SpotifyTrack | null>;
-}
+export type SpotifySeveralTracksResponse = {
+  tracks: (null | SpotifyTrack)[];
+};
 
-export interface SpotifyTopTracksResponse {
+export type SpotifyTopTracksResponse = {
   tracks: SpotifyTrack[];
-}
+};
 
-export interface SpotifyPagedAlbums {
+export type SpotifyPagedAlbums = {
   items: SpotifyAlbum[];
+  next?: null | string;
   total: number;
-  next?: string | null;
-}
+};
 
-export interface SpotifyPagedTracks {
+export type SpotifyPagedTracks = {
   items: SpotifyTrack[];
+  next?: null | string;
   total: number;
-  next?: string | null;
-}
+};
 
-export interface SpotifyAlbumDetail extends SpotifyAlbum {
+export type SpotifyAlbumDetail = {
   tracks?: SpotifyPagedTracks;
-}
+} & SpotifyAlbum;
 
 /**
  * One playlist entry. Since the February 2026 Web API change the track is under
  * `item`; `track` is the deprecated name, still sent to Extended Quota Mode apps.
  */
-export interface SpotifyPlaylistItem {
-  item?: SpotifyTrack | null;
-  track?: SpotifyTrack | null;
-}
+export type SpotifyPlaylistItem = {
+  item?: null | SpotifyTrack;
+  track?: null | SpotifyTrack;
+};
 
-export interface SpotifyPlaylistItems {
+export type SpotifyPlaylistItems = {
   items: SpotifyPlaylistItem[];
+  next?: null | string;
   total?: number;
-  next?: string | null;
-}
+};
 
-export interface SpotifyPlaylistResponse {
-  id: string;
-  name: string;
-  description?: string | null;
-  images?: SpotifyImage[];
+export type SpotifyPlaylistResponse = {
+  description?: null | string;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
   external_urls?: SpotifyExternalUrls;
-  owner?: { display_name?: string };
+  id: string;
+  images?: SpotifyImage[];
   /**
    * The entries (February 2026 name). Development Mode apps get it only for
    * playlists the user owns or collaborates on; other playlists are metadata only.
    */
   items?: SpotifyPlaylistItems;
+  name: string;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+  owner?: { display_name?: string };
   /** Deprecated name of `items`. */
   tracks?: SpotifyPlaylistItems;
-}
+};

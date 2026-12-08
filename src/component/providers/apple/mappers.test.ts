@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import {
   APPLE_ARTWORK_SIZE,
   formatArtwork,
@@ -17,7 +18,11 @@ import type {
 describe("formatArtwork", () => {
   it("templates {w}x{h} at the default size", () => {
     expect(
-      formatArtwork({ url: "https://a/{w}x{h}.jpg", width: 3000, height: 3000 }),
+      formatArtwork({
+        height: 3000,
+        url: "https://a/{w}x{h}.jpg",
+        width: 3000,
+      }),
     ).toBe(`https://a/${APPLE_ARTWORK_SIZE}x${APPLE_ARTWORK_SIZE}.jpg`);
   });
 
@@ -28,80 +33,80 @@ describe("formatArtwork", () => {
   });
 
   it("returns undefined when absent", () => {
-    expect(formatArtwork(undefined)).toBe(undefined);
+    expect(formatArtwork()).toBe(undefined);
   });
 });
 
 describe("mapAppleArtist", () => {
   it("maps a full artist", () => {
     const raw: AppleArtist = {
+      attributes: {
+        artwork: { url: "https://art/{w}x{h}.jpg" },
+        genreNames: ["Electronic"],
+        name: "Daft Punk",
+        url: "https://music.apple.com/artist/a1",
+      },
       id: "a1",
       type: "artists",
-      attributes: {
-        name: "Daft Punk",
-        genreNames: ["Electronic"],
-        url: "https://music.apple.com/artist/a1",
-        artwork: { url: "https://art/{w}x{h}.jpg" },
-      },
     };
     expect(mapAppleArtist(raw)).toEqual({
-      name: "Daft Punk",
       genres: ["Electronic"],
       imageUrl: "https://art/600x600.jpg",
+      name: "Daft Punk",
       url: "https://music.apple.com/artist/a1",
     });
   });
 
   it("defaults genres + omits missing fields", () => {
     expect(
-      mapAppleArtist({ id: "a2", type: "artists", attributes: { name: "X" } }),
-    ).toEqual({ name: "X", genres: [], imageUrl: undefined, url: undefined });
+      mapAppleArtist({ attributes: { name: "X" }, id: "a2", type: "artists" }),
+    ).toEqual({ genres: [], imageUrl: undefined, name: "X", url: undefined });
   });
 });
 
 describe("mapAppleTrack", () => {
   it("maps a full song with relationship artist id", () => {
     const raw: AppleSong = {
-      id: "s1",
-      type: "songs",
       attributes: {
-        name: "One More Time",
-        isrc: "GBDUW0000059",
-        genreNames: ["Electronic"],
         artistName: "Daft Punk",
-        durationInMillis: 320_000,
         artwork: { url: "https://art/{w}x{h}.jpg" },
-        url: "https://music.apple.com/song/s1",
+        durationInMillis: 320_000,
+        genreNames: ["Electronic"],
+        isrc: "GBDUW0000059",
+        name: "One More Time",
         previews: [{ url: "https://preview/1" }],
+        url: "https://music.apple.com/song/s1",
       },
+      id: "s1",
       relationships: { artists: { data: [{ id: "a1" }] } },
+      type: "songs",
     };
     expect(mapAppleTrack(raw)).toEqual({
-      title: "One More Time",
-      artists: [{ name: "Daft Punk", externalId: "a1" }],
-      isrc: "GBDUW0000059",
-      genres: ["Electronic"],
-      durationMs: 320_000,
-      previewUrl: "https://preview/1",
+      artists: [{ externalId: "a1", name: "Daft Punk" }],
       coverUrl: "https://art/600x600.jpg",
+      durationMs: 320_000,
+      genres: ["Electronic"],
+      isrc: "GBDUW0000059",
+      previewUrl: "https://preview/1",
+      title: "One More Time",
       url: "https://music.apple.com/song/s1",
     });
   });
 
   it("maps a song with no relationship + no previews", () => {
     const raw: AppleSong = {
+      attributes: { artistName: "Solo", name: "Bare" },
       id: "s2",
       type: "songs",
-      attributes: { name: "Bare", artistName: "Solo" },
     };
     expect(mapAppleTrack(raw)).toEqual({
-      title: "Bare",
       artists: [{ name: "Solo" }],
-      isrc: undefined,
-      genres: [],
-      durationMs: undefined,
-      previewUrl: undefined,
       coverUrl: undefined,
+      durationMs: undefined,
+      genres: [],
+      isrc: undefined,
+      previewUrl: undefined,
+      title: "Bare",
       url: undefined,
     });
   });
@@ -110,42 +115,42 @@ describe("mapAppleTrack", () => {
 describe("mapAppleAlbum", () => {
   it("maps a full album", () => {
     const raw: AppleAlbum = {
-      id: "al1",
-      type: "albums",
       attributes: {
-        name: "Discovery",
         artistName: "Daft Punk",
+        artwork: { url: "https://art/{w}x{h}.jpg" },
+        name: "Discovery",
         releaseDate: "2001-03-12",
         trackCount: 14,
-        artwork: { url: "https://art/{w}x{h}.jpg" },
         url: "https://music.apple.com/album/al1",
       },
+      id: "al1",
       relationships: { artists: { data: [{ id: "a1" }] } },
+      type: "albums",
     };
     expect(mapAppleAlbum(raw)).toEqual({
-      title: "Discovery",
-      artists: [{ name: "Daft Punk", externalId: "a1" }],
-      releaseDate: "2001-03-12",
+      artists: [{ externalId: "a1", name: "Daft Punk" }],
       coverUrl: "https://art/600x600.jpg",
-      url: "https://music.apple.com/album/al1",
+      releaseDate: "2001-03-12",
+      title: "Discovery",
       trackCount: 14,
+      url: "https://music.apple.com/album/al1",
     });
   });
 
   it("maps a bare album", () => {
     expect(
       mapAppleAlbum({
+        attributes: { artistName: "Solo", name: "Bare" },
         id: "al2",
         type: "albums",
-        attributes: { name: "Bare", artistName: "Solo" },
       }),
     ).toEqual({
-      title: "Bare",
       artists: [{ name: "Solo" }],
-      releaseDate: undefined,
       coverUrl: undefined,
-      url: undefined,
+      releaseDate: undefined,
+      title: "Bare",
       trackCount: undefined,
+      url: undefined,
     });
   });
 });
@@ -153,38 +158,38 @@ describe("mapAppleAlbum", () => {
 describe("mapApplePlaylist", () => {
   it("maps a full playlist", () => {
     const raw: ApplePlaylist = {
-      id: "p1",
-      type: "playlists",
       attributes: {
-        name: "Top",
-        description: { standard: "the best" },
-        curatorName: "Apple Music",
         artwork: { url: "https://art/{w}x{h}.jpg" },
+        curatorName: "Apple Music",
+        description: { standard: "the best" },
+        name: "Top",
         url: "https://music.apple.com/playlist/p1",
       },
+      id: "p1",
+      type: "playlists",
     };
     expect(mapApplePlaylist(raw)).toEqual({
-      title: "Top",
-      description: "the best",
       coverUrl: "https://art/600x600.jpg",
-      url: "https://music.apple.com/playlist/p1",
+      description: "the best",
       owner: "Apple Music",
+      title: "Top",
+      url: "https://music.apple.com/playlist/p1",
     });
   });
 
   it("maps a bare playlist", () => {
     expect(
       mapApplePlaylist({
+        attributes: { name: "Bare" },
         id: "p2",
         type: "playlists",
-        attributes: { name: "Bare" },
       }),
     ).toEqual({
-      title: "Bare",
-      description: undefined,
       coverUrl: undefined,
-      url: undefined,
+      description: undefined,
       owner: undefined,
+      title: "Bare",
+      url: undefined,
     });
   });
 });

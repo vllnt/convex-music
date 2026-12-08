@@ -9,10 +9,11 @@
 
 import {
   DEFAULT_RETRY_CONFIG,
-  type FetchDeps,
-  type RetryConfig,
   defaultFetchDeps,
+  type FetchDeps,
   fetchJson,
+  type QueryPairs,
+  type RetryConfig,
 } from "../fetch.js";
 import type {
   ArtistAlbumsResult,
@@ -23,6 +24,7 @@ import type {
   ProviderSearchResult,
   ProviderTrack,
 } from "../types.js";
+
 import { mapMusicBrainzArtist } from "./mappers.js";
 import type {
   MusicBrainzArtist,
@@ -30,20 +32,20 @@ import type {
 } from "./types.js";
 
 /** Tunable MusicBrainz settings. */
-export interface MusicBrainzConfig {
+export type MusicBrainzConfig = {
   baseUrl: string;
-  /** Required by MB policy; identifies the client. */
-  userAgent: string;
   retry: RetryConfig;
   searchLimit: number;
-}
+  /** Required by MB policy; identifies the client. */
+  userAgent: string;
+};
 
 /** Default MusicBrainz settings. */
 export const DEFAULT_MUSICBRAINZ_CONFIG: MusicBrainzConfig = {
   baseUrl: "https://musicbrainz.org/ws/2",
-  userAgent: "vllnt-convex-music/0.1 (https://github.com/vllnt/convex-music)",
   retry: DEFAULT_RETRY_CONFIG,
   searchLimit: 10,
+  userAgent: "vllnt-convex-music/0.1 (https://github.com/vllnt/convex-music)",
 };
 
 /** A method MusicBrainz (facts-only) does not serve. */
@@ -61,28 +63,23 @@ export class MusicBrainzProvider implements MusicProvider {
     private readonly deps: FetchDeps = defaultFetchDeps,
   ) {}
 
-  private async api<T>(
-    path: string,
-    params: Record<string, string>,
-  ): Promise<T> {
+  private async api<T>(path: string, parameters: QueryPairs): Promise<T> {
     const url = new URL(this.cfg.baseUrl + path);
     url.searchParams.set("fmt", "json");
-    for (const [key, value] of Object.entries(params)) {
+    for (const [key, value] of parameters) {
       url.searchParams.set(key, value);
     }
-    return fetchJson<T>(
-      "musicbrainz",
-      url.toString(),
-      { headers: { "User-Agent": this.cfg.userAgent } },
-      this.cfg.retry,
-      this.deps,
-    );
+    return fetchJson<T>("musicbrainz", url.toString(), {
+      deps: this.deps,
+      init: { headers: { "User-Agent": this.cfg.userAgent } },
+      retry: this.cfg.retry,
+    });
   }
 
   async getArtist(externalId: string): Promise<ProviderArtist> {
     const raw = await this.api<MusicBrainzArtist>(
       `/artist/${encodeURIComponent(externalId)}`,
-      { inc: "tags" },
+      [["inc", "tags"]],
     );
     return { externalId: raw.id, value: mapMusicBrainzArtist(raw) };
   }
@@ -92,16 +89,17 @@ export class MusicBrainzProvider implements MusicProvider {
     type: "artist" | "track",
   ): Promise<ProviderSearchResult[]> {
     if (type === "artist") {
-      const res = await this.api<MusicBrainzArtistSearchResponse>("/artist", {
-        query,
-        limit: String(this.cfg.searchLimit),
-      });
-      return (res.artists ?? []).map(
-        (artist): ProviderSearchResult => ({
-          type: "artist",
-          data: { externalId: artist.id, value: mapMusicBrainzArtist(artist) },
-        }),
+      const response = await this.api<MusicBrainzArtistSearchResponse>(
+        "/artist",
+        [
+          ["query", query],
+          ["limit", String(this.cfg.searchLimit)],
+        ],
       );
+      return (response.artists ?? []).map((artist): ProviderSearchResult => ({
+        data: { externalId: artist.id, value: mapMusicBrainzArtist(artist) },
+        type: "artist",
+      }));
     }
     return [];
   }

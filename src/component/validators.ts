@@ -18,46 +18,46 @@ export const entityKind = v.union(
 
 /** A credited artist reference inside a track/album value. */
 const artistRef = v.object({
-  name: v.string(),
   externalId: v.optional(v.string()),
+  name: v.string(),
 });
 
 /** Normalized, provider-sourced track facts. */
 export const trackValue = v.object({
-  title: v.string(),
-  artists: v.array(artistRef),
-  isrc: v.optional(v.string()),
-  genres: v.array(v.string()),
-  popularity: v.optional(v.number()),
-  durationMs: v.optional(v.number()),
-  previewUrl: v.optional(v.string()),
-  coverUrl: v.optional(v.string()),
-  url: v.optional(v.string()),
   /** The track's album provider id, for `importTrack({ withAlbum })`. */
   albumId: v.optional(v.string()),
+  artists: v.array(artistRef),
+  coverUrl: v.optional(v.string()),
+  durationMs: v.optional(v.number()),
+  genres: v.array(v.string()),
+  isrc: v.optional(v.string()),
+  popularity: v.optional(v.number()),
+  previewUrl: v.optional(v.string()),
+  title: v.string(),
+  url: v.optional(v.string()),
 });
 
 /** Normalized, provider-sourced artist facts (fields vary by provider). */
 export const artistValue = v.object({
-  name: v.string(),
-  genres: v.array(v.string()),
-  popularity: v.optional(v.number()),
-  imageUrl: v.optional(v.string()),
-  url: v.optional(v.string()),
   country: v.optional(v.string()),
-  gender: v.optional(v.string()),
   debutYear: v.optional(v.number()),
+  gender: v.optional(v.string()),
+  genres: v.array(v.string()),
+  imageUrl: v.optional(v.string()),
   members: v.optional(v.union(v.literal("solo"), v.literal("group"))),
+  name: v.string(),
+  popularity: v.optional(v.number()),
+  url: v.optional(v.string()),
 });
 
 /** Normalized, provider-sourced album facts. */
 export const albumValue = v.object({
-  title: v.string(),
   artists: v.array(artistRef),
-  releaseDate: v.optional(v.string()),
   coverUrl: v.optional(v.string()),
-  url: v.optional(v.string()),
+  releaseDate: v.optional(v.string()),
+  title: v.string(),
   trackCount: v.optional(v.number()),
+  url: v.optional(v.string()),
 });
 
 /** The normalized payload for any cached entity, by kind. */
@@ -68,22 +68,21 @@ export const cacheValue = v.union(trackValue, artistValue, albumValue);
  * between the schema and the query return validators.
  */
 export const cacheEntryFields = {
+  expiresAt: v.number(),
+  externalId: v.string(),
+  fetchedAt: v.number(),
+  isrc: v.optional(v.string()),
   kind: entityKind,
   provider,
-  externalId: v.string(),
-  isrc: v.optional(v.string()),
   value: cacheValue,
-  fetchedAt: v.number(),
-  expiresAt: v.number(),
 };
 
 /** Public shape of a cache entry returned by queries. */
-export const cacheEntryDoc = v.object({
-  _id: v.id("cacheEntries"),
+export const cacheEntryDocument = v.object({
   _creationTime: v.number(),
+  _id: v.id("cacheEntries"),
   ...cacheEntryFields,
 });
-
 
 /** Lifecycle of a catalog row's freshness sync. */
 export const syncStatus = v.union(
@@ -102,7 +101,7 @@ export const repairStatus = v.union(
   v.literal("failed_repair"),
 );
 
-/** Maintained aggregate for the raw cache. */
+/** Running totals for the raw cache. */
 export const cacheStatsFields = {
   key: v.literal("all"),
   total: v.number(),
@@ -110,52 +109,52 @@ export const cacheStatsFields = {
 
 /** Sync-status columns shared by every catalog entity. */
 const syncFields = {
-  syncStatus: v.optional(syncStatus),
-  syncRetryCount: v.optional(v.number()),
+  lastSyncedAt: v.optional(v.number()),
   lastSyncError: v.optional(v.string()),
   nextSyncAt: v.number(),
-  lastSyncedAt: v.optional(v.number()),
+  syncRetryCount: v.optional(v.number()),
+  syncStatus: v.optional(syncStatus),
 };
 
 /** Repair-status columns shared by every catalog entity. */
 const repairFields = {
-  repairStatus: v.optional(repairStatus),
+  lastRepairAt: v.optional(v.number()),
   repairAttempts: v.optional(v.number()),
   repairError: v.optional(v.string()),
-  lastRepairAt: v.optional(v.number()),
   repairStartedAt: v.optional(v.number()),
+  repairStatus: v.optional(repairStatus),
 };
 
 /** One provider's contribution to a unified artist (provenance). */
 export const artistProviderEntry = v.object({
+  genres: v.optional(v.array(v.string())),
+  imageUrl: v.optional(v.string()),
+  popularity: v.optional(v.number()),
   provider,
   providerId: v.string(),
-  imageUrl: v.optional(v.string()),
   url: v.optional(v.string()),
-  popularity: v.optional(v.number()),
-  genres: v.optional(v.array(v.string())),
 });
 
 /** One provider's contribution to a unified track (provenance). */
 export const trackProviderEntry = v.object({
+  coverUrl: v.optional(v.string()),
+  previewUrl: v.optional(v.string()),
   provider,
   providerId: v.string(),
-  previewUrl: v.optional(v.string()),
-  coverUrl: v.optional(v.string()),
   url: v.optional(v.string()),
 });
 
 /** Columns of a unified artist row. */
 export const artistFields = {
+  country: v.optional(v.string()),
+  debutYear: v.optional(v.number()),
+  gender: v.optional(v.string()),
+  genres: v.array(v.string()),
+  imageUrl: v.optional(v.string()),
+  members: v.optional(v.union(v.literal("solo"), v.literal("group"))),
   name: v.string(),
   nameKey: v.string(),
-  genres: v.array(v.string()),
   popularity: v.optional(v.number()),
-  imageUrl: v.optional(v.string()),
-  country: v.optional(v.string()),
-  gender: v.optional(v.string()),
-  debutYear: v.optional(v.number()),
-  members: v.optional(v.union(v.literal("solo"), v.literal("group"))),
   providers: v.array(artistProviderEntry),
   updatedAt: v.number(),
   ...syncFields,
@@ -164,13 +163,13 @@ export const artistFields = {
 
 /** Columns of a unified track row. */
 export const trackFields = {
-  isrc: v.string(),
-  title: v.string(),
   artistIds: v.array(v.id("artists")),
-  genres: v.array(v.string()),
-  popularity: v.optional(v.number()),
   durationMs: v.optional(v.number()),
+  genres: v.array(v.string()),
+  isrc: v.string(),
+  popularity: v.optional(v.number()),
   providers: v.array(trackProviderEntry),
+  title: v.string(),
   updatedAt: v.number(),
   ...syncFields,
   ...repairFields,
@@ -178,17 +177,17 @@ export const trackFields = {
 
 /** Columns of a playlist row (source-provider identity + ordered membership). */
 export const playlistFields = {
-  title: v.string(),
+  coverUrl: v.optional(v.string()),
+  description: v.optional(v.string()),
+  membershipComplete: v.optional(v.boolean()),
+  owner: v.optional(v.string()),
   provider,
   providerId: v.string(),
-  description: v.optional(v.string()),
-  coverUrl: v.optional(v.string()),
-  url: v.optional(v.string()),
-  owner: v.optional(v.string()),
-  trackIds: v.array(v.id("tracks")),
-  membershipComplete: v.optional(v.boolean()),
   snapshotVersion: v.optional(v.string()),
+  title: v.string(),
+  trackIds: v.array(v.id("tracks")),
   updatedAt: v.number(),
+  url: v.optional(v.string()),
   ...syncFields,
   ...repairFields,
 };
@@ -199,17 +198,17 @@ export const playlistFields = {
  * album-specific facts + its track membership.
  */
 export const albumFields = {
-  title: v.string(),
+  artistIds: v.array(v.id("artists")),
+  coverUrl: v.optional(v.string()),
+  membershipComplete: v.optional(v.boolean()),
   provider,
   providerId: v.string(),
-  artistIds: v.array(v.id("artists")),
   releaseDate: v.optional(v.string()),
-  coverUrl: v.optional(v.string()),
-  url: v.optional(v.string()),
+  title: v.string(),
   trackCount: v.optional(v.number()),
   trackIds: v.array(v.id("tracks")),
-  membershipComplete: v.optional(v.boolean()),
   updatedAt: v.number(),
+  url: v.optional(v.string()),
   ...syncFields,
   ...repairFields,
 };
@@ -223,44 +222,44 @@ export const artistProviderLinkFields = {
 
 /** Reverse index: `(provider, providerId)` → track. */
 export const trackProviderLinkFields = {
-  trackId: v.id("tracks"),
   provider,
   providerId: v.string(),
+  trackId: v.id("tracks"),
 };
 
 /** A concurrency claim on a track sync (token + lease). */
 export const trackClaimFields = {
-  isrc: v.string(),
-  claimToken: v.string(),
   acquiredAt: v.number(),
+  claimToken: v.string(),
+  isrc: v.string(),
   leaseUntil: v.number(),
 };
 
 /** Public shape of a unified artist returned by queries. */
-export const artistDoc = v.object({
-  _id: v.id("artists"),
+export const artistDocument = v.object({
   _creationTime: v.number(),
+  _id: v.id("artists"),
   ...artistFields,
 });
 
 /** Public shape of a unified track returned by queries. */
-export const trackDoc = v.object({
-  _id: v.id("tracks"),
+export const trackDocument = v.object({
   _creationTime: v.number(),
+  _id: v.id("tracks"),
   ...trackFields,
 });
 
 /** Public shape of a playlist returned by queries. */
-export const playlistDoc = v.object({
-  _id: v.id("playlists"),
+export const playlistDocument = v.object({
   _creationTime: v.number(),
+  _id: v.id("playlists"),
   ...playlistFields,
 });
 
 /** Public shape of an album returned by queries. */
-export const albumDoc = v.object({
-  _id: v.id("albums"),
+export const albumDocument = v.object({
   _creationTime: v.number(),
+  _id: v.id("albums"),
   ...albumFields,
 });
 
@@ -276,8 +275,8 @@ export const providerSecrets = v.record(v.string(), v.string());
 /** Columns of a stored provider-credentials row. */
 export const providerConfigFields = {
   provider,
-  secrets: providerSecrets,
   revision: v.optional(v.number()),
+  secrets: providerSecrets,
 };
 
 /**
@@ -287,7 +286,6 @@ export const providerConfigFields = {
 export const settingsFields = {
   refreshEnabled: v.boolean(),
 };
-
 
 /** What an import targets. */
 export const importEntityType = v.union(
@@ -345,46 +343,46 @@ export const importStatus = v.union(
 
 /** Per-call import options (provider select + traversal depth + mode). */
 export const importOptions = v.object({
-  providers: v.optional(v.array(provider)),
-  withTracks: v.optional(v.boolean()),
   mode: v.optional(importMode),
   priority: v.optional(importPriority),
+  providers: v.optional(v.array(provider)),
+  withTracks: v.optional(v.boolean()),
 });
 
 /** Columns of an import-request row. */
 export const importRequestFields = {
+  dedupeKey: v.string(),
+  entityId: v.optional(v.string()),
   entityType: importEntityType,
-  requestType: importMode,
-  targetMode: importTargetMode,
-  providerScope: v.string(),
+  errorSummary: v.optional(v.string()),
+  finishedAt: v.optional(v.number()),
+  isrc: v.optional(v.string()),
+  name: v.optional(v.string()),
+  nextAttemptAt: v.optional(v.number()),
+  priority: importPriority,
   provider: v.optional(provider),
   providerId: v.optional(v.string()),
-  entityId: v.optional(v.string()),
-  name: v.optional(v.string()),
-  isrc: v.optional(v.string()),
+  providerScope: v.string(),
+  requestedAt: v.number(),
+  requestType: importMode,
+  resolvedAlbumId: v.optional(v.id("albums")),
+  resolvedArtistId: v.optional(v.id("artists")),
+  resolvedPlaylistId: v.optional(v.id("playlists")),
+  resolvedTrackId: v.optional(v.id("tracks")),
+  resultSummary: v.optional(v.string()),
+  retryCount: v.number(),
+  startedAt: v.optional(v.number()),
+  status: importStatus,
+  targetMode: importTargetMode,
+  updatedAt: v.number(),
   url: v.optional(v.string()),
   withTracks: v.optional(v.boolean()),
-  priority: importPriority,
-  status: importStatus,
-  dedupeKey: v.string(),
-  retryCount: v.number(),
-  nextAttemptAt: v.optional(v.number()),
-  resolvedArtistId: v.optional(v.id("artists")),
-  resolvedTrackId: v.optional(v.id("tracks")),
-  resolvedPlaylistId: v.optional(v.id("playlists")),
-  resolvedAlbumId: v.optional(v.id("albums")),
-  errorSummary: v.optional(v.string()),
-  resultSummary: v.optional(v.string()),
-  requestedAt: v.number(),
-  startedAt: v.optional(v.number()),
-  finishedAt: v.optional(v.number()),
-  updatedAt: v.number(),
 };
 
 /** Public shape of an import request returned by queries. */
-export const importRequestDoc = v.object({
-  _id: v.id("importRequests"),
+export const importRequestDocument = v.object({
   _creationTime: v.number(),
+  _id: v.id("importRequests"),
   ...importRequestFields,
 });
 
@@ -395,21 +393,21 @@ export const importRequestDoc = v.object({
  * registry; the auto-import sweep imports enabled sources.
  */
 export const sourceFields = {
-  kind: importEntityType,
   by: importTargetMode,
-  value: v.string(),
-  provider: v.optional(provider),
-  withTracks: v.optional(v.boolean()),
   cadenceMs: v.optional(v.number()),
-  enabled: v.boolean(),
-  lastImportedAt: v.optional(v.number()),
   createdAt: v.number(),
+  enabled: v.boolean(),
+  kind: importEntityType,
+  lastImportedAt: v.optional(v.number()),
+  provider: v.optional(provider),
   updatedAt: v.number(),
+  value: v.string(),
+  withTracks: v.optional(v.boolean()),
 };
 
 /** Public shape of a registered source returned by queries. */
-export const sourceDoc = v.object({
-  _id: v.id("sources"),
+export const sourceDocument = v.object({
   _creationTime: v.number(),
+  _id: v.id("sources"),
   ...sourceFields,
 });

@@ -1,5 +1,5 @@
-const FNV_32_OFFSET = 0x811c9dc5;
-const FNV_32_PRIME = 0x01000193;
+const FNV_32_OFFSET = 2_166_136_261;
+const FNV_32_PRIME = 16_777_619;
 
 /** The UTC day bucket (`YYYY-MM-DD`) for a timestamp. */
 export function utcDateBucket(nowMs: number): string {
@@ -9,9 +9,10 @@ export function utcDateBucket(nowMs: number): string {
 /** FNV-1a hash of `dateBucket:id` as an unsigned 32-bit int. */
 export function dailyRotationHash(dateBucket: string, id: string): number {
   let hash = FNV_32_OFFSET;
-  const input = `${dateBucket}:${id}`;
-  for (let index = 0; index < input.length; index += 1) {
-    hash ^= input.charCodeAt(index);
+  // `split("")` yields UTF-16 code units, the units this hash is defined over.
+  for (const unit of `${dateBucket}:${id}`.split("")) {
+    // eslint-disable-next-line unicorn/prefer-code-point -- the hash is defined over UTF-16 code units; codePointAt would change it for non-BMP ids
+    hash ^= unit.charCodeAt(0);
     hash = Math.imul(hash, FNV_32_PRIME);
   }
   return hash >>> 0;

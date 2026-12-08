@@ -1,17 +1,22 @@
 import { v } from "convex/values";
+
+import { NEVER_EXPIRES } from "../shared.js";
+
 import { api } from "./_generated/api.js";
-import { mutation } from "./_generated/server.js";
 import type { Doc } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
-import { cacheValue, entityKind, provider } from "./validators.js";
-import { NEVER_EXPIRES } from "../shared.js";
+import { mutation } from "./_generated/server.js";
 import { assertNonEmpty, assertTtl } from "./guards.js";
+import { cacheValue, entityKind, provider } from "./validators.js";
 
 const CACHE_STATS_KEY = "all" as const;
 const PRUNE_BATCH_SIZE = 100;
 const STATS_BACKFILL_BATCH_SIZE = 100;
 
-async function adjustCacheTotal(ctx: MutationCtx, delta: number): Promise<void> {
+async function adjustCacheTotal(
+  ctx: MutationCtx,
+  delta: number,
+): Promise<void> {
   if (delta === 0) return;
   const stats = await ctx.db
     .query("cacheStats")
@@ -31,14 +36,15 @@ async function adjustCacheTotal(ctx: MutationCtx, delta: number): Promise<void> 
 
 async function findEntry(
   ctx: MutationCtx,
-  kind: Doc<"cacheEntries">["kind"],
-  prov: Doc<"cacheEntries">["provider"],
-  externalId: string,
+  key: Pick<Doc<"cacheEntries">, "externalId" | "kind" | "provider">,
 ): Promise<Doc<"cacheEntries"> | null> {
   return await ctx.db
     .query("cacheEntries")
     .withIndex("by_lookup", (q) =>
-      q.eq("kind", kind).eq("provider", prov).eq("externalId", externalId),
+      q
+        .eq("kind", key.kind)
+        .eq("provider", key.provider)
+        .eq("externalId", key.externalId),
     )
     .unique();
 }
@@ -49,36 +55,29 @@ async function findEntry(
  */
 export const put = mutation({
   args: {
-    kind: entityKind,
-    provider,
     externalId: v.string(),
     isrc: v.optional(v.string()),
-    value: cacheValue,
+    kind: entityKind,
+    provider,
     ttlMs: v.optional(v.number()),
+    value: cacheValue,
   },
-  returns: v.id("cacheEntries"),
   handler: async (ctx, args) => {
     assertNonEmpty(args.externalId, "externalId");
     assertTtl(args.ttlMs);
     const now = Date.now();
-    const expiresAt = args.ttlMs === undefined ? NEVER_EXPIRES : now + args.ttlMs;
+    // The validator leaves out an `isrc` the caller did not pass.
+    const { ttlMs, ...given } = args;
     const fields = {
-      kind: args.kind,
-      provider: args.provider,
-      externalId: args.externalId,
-      isrc: args.isrc,
-      value: args.value,
+      ...given,
+      expiresAt: ttlMs === undefined ? NEVER_EXPIRES : now + ttlMs,
       fetchedAt: now,
-      expiresAt,
     };
-    const existing = await findEntry(
-      ctx,
-      args.kind,
-      args.provider,
-      args.externalId,
-    );
+    const existing = await findEntry(ctx, args);
     if (existing !== null) {
+      // An omitted isrc clears the cached one.
       await ctx.db.patch("cacheEntries", existing._id, {
+        isrc: undefined,
         ...fields,
         countedInStats: true,
       });
@@ -94,19 +93,18 @@ export const put = mutation({
     await adjustCacheTotal(ctx, 1);
     return id;
   },
+  returns: v.id("cacheEntries"),
 });
 
 /** Drop a single cached entry. Returns whether a row was deleted. */
 export const invalidate = mutation({
-  args: { kind: entityKind, provider, externalId: v.string() },
-  returns: v.boolean(),
+  args: { externalId: v.string(), kind: entityKind, provider },
   handler: async (ctx, args) => {
-    const existing = await findEntry(
-      ctx,
-      args.kind,
-      args.provider,
-      args.externalId,
-    );
+    const existing = await findEntry(ctx, {
+      externalId: args.externalId,
+      kind: args.kind,
+      provider: args.provider,
+    });
     if (existing === null) {
       return false;
     }
@@ -116,15 +114,16 @@ export const invalidate = mutation({
     }
     return true;
   },
+  returns: v.boolean(),
 });
 
 /** Count pre-upgrade cache rows in bounded, idempotent batches. */
 export const reconcileCacheStats = mutation({
   args: {},
-  returns: v.number(),
   handler: async (ctx) => {
     const uncounted = await ctx.db
       .query("cacheEntries")
+      // eslint-disable-next-line unicorn/no-useless-undefined -- Convex eq needs a value; undefined matches rows without the field
       .withIndex("by_counted", (q) => q.eq("countedInStats", undefined))
       .take(STATS_BACKFILL_BATCH_SIZE);
     for (const entry of uncounted) {
@@ -136,15 +135,15 @@ export const reconcileCacheStats = mutation({
     }
     return uncounted.length;
   },
+  returns: v.number(),
 });
 
 /**
- * Delete one bounded batch of expired entries. A full batch immediately
- * schedules another pass so a backlog drains without one oversized mutation.
+ * Delete one bounded batch of expired entries. A full batch
+ * schedules another pass right away so a backlog drains without one oversized mutation.
  */
 export const pruneExpired = mutation({
   args: {},
-  returns: v.number(),
   handler: async (ctx) => {
     const now = Date.now();
     const expired = await ctx.db
@@ -163,4 +162,5 @@ export const pruneExpired = mutation({
     }
     return expired.length;
   },
+  returns: v.number(),
 });

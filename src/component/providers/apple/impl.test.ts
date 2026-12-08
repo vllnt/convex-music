@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
-import type { FetchDeps } from "../fetch.js";
-import { AppleProvider, type AppleConfig, DEFAULT_APPLE_CONFIG } from "./impl.js";
 
-interface Route {
-  match: RegExp;
+import type { FetchDeps } from "../fetch.js";
+
+import {
+  type AppleConfig,
+  AppleProvider,
+  DEFAULT_APPLE_CONFIG,
+} from "./impl.js";
+
+type Route = {
   body: unknown;
+  match: RegExp;
   status?: number;
-}
+};
 
 function harness(routes: Route[]): { deps: FetchDeps; urls: string[] } {
   const urls: string[] = [];
   return {
-    urls,
     deps: {
       fetch: (url) => {
         urls.push(url);
@@ -21,14 +26,15 @@ function harness(routes: Route[]): { deps: FetchDeps; urls: string[] } {
         }
         return Promise.resolve(
           new Response(JSON.stringify(route.body), {
-            status: route.status ?? 200,
             headers: { "content-type": "application/json" },
+            status: route.status ?? 200,
           }),
         );
       },
-      sleep: () => Promise.resolve(),
       random: () => 0,
+      sleep: () => Promise.resolve(),
     },
+    urls,
   };
 }
 
@@ -45,9 +51,9 @@ function makeProvider(
 
 function song(id: string, isrc?: string): unknown {
   return {
+    attributes: { artistName: "X", isrc, name: `song-${id}` },
     id,
     type: "songs",
-    attributes: { name: `song-${id}`, artistName: "X", isrc },
   };
 }
 
@@ -55,20 +61,24 @@ describe("AppleProvider", () => {
   it("getArtist unwraps data[0]", async () => {
     const { provider, urls } = makeProvider([
       {
-        match: /\/catalog\/us\/artists\/a1$/,
         body: {
-          data: [{ id: "a1", type: "artists", attributes: { name: "Daft Punk" } }],
+          data: [
+            { attributes: { name: "Daft Punk" }, id: "a1", type: "artists" },
+          ],
         },
+        match: /\/catalog\/us\/artists\/a1$/,
       },
     ]);
     const result = await provider.getArtist("a1");
     expect(result.value.name).toBe("Daft Punk");
-    expect(urls[0]).toBe("https://api.music.apple.com/v1/catalog/us/artists/a1");
+    expect(urls[0]).toBe(
+      "https://api.music.apple.com/v1/catalog/us/artists/a1",
+    );
   });
 
   it("getArtist throws when the entity is missing", async () => {
     const { provider } = makeProvider([
-      { match: /\/artists\/missing$/, body: { data: [] } },
+      { body: { data: [] }, match: /\/artists\/missing$/ },
     ]);
     await expect(provider.getArtist("missing")).rejects.toThrow(
       'apple: artist "missing" not found',
@@ -77,25 +87,26 @@ describe("AppleProvider", () => {
 
   it("getTrack maps the song", async () => {
     const { provider } = makeProvider([
-      { match: /\/songs\/s1$/, body: { data: [song("s1", "ISRC1")] } },
+      { body: { data: [song("s1", "ISRC1")] }, match: /\/songs\/s1$/ },
     ]);
-    expect((await provider.getTrack("s1")).value.isrc).toBe("ISRC1");
+    const track = await provider.getTrack("s1");
+    expect(track.value.isrc).toBe("ISRC1");
   });
 
   it("getAlbum maps inline tracks", async () => {
     const { provider, urls } = makeProvider([
       {
-        match: /\/albums\/al1\?/,
         body: {
           data: [
             {
+              attributes: { artistName: "Daft Punk", name: "Discovery" },
               id: "al1",
-              type: "albums",
-              attributes: { name: "Discovery", artistName: "Daft Punk" },
               relationships: { tracks: { data: [song("t1"), song("t2")] } },
+              type: "albums",
             },
           ],
         },
+        match: /\/albums\/al1\?/,
       },
     ]);
     const album = await provider.getAlbum("al1");
@@ -106,31 +117,36 @@ describe("AppleProvider", () => {
   it("getAlbum tolerates no relationships", async () => {
     const { provider } = makeProvider([
       {
-        match: /\/albums\/al2\?/,
         body: {
           data: [
-            { id: "al2", type: "albums", attributes: { name: "X", artistName: "Y" } },
+            {
+              attributes: { artistName: "Y", name: "X" },
+              id: "al2",
+              type: "albums",
+            },
           ],
         },
+        match: /\/albums\/al2\?/,
       },
     ]);
-    expect((await provider.getAlbum("al2")).tracks).toEqual([]);
+    const album = await provider.getAlbum("al2");
+    expect(album.tracks).toEqual([]);
   });
 
   it("getPlaylist maps metadata + inline tracks", async () => {
     const { provider } = makeProvider([
       {
-        match: /\/playlists\/p1\?/,
         body: {
           data: [
             {
+              attributes: { curatorName: "Apple", name: "Top" },
               id: "p1",
-              type: "playlists",
-              attributes: { name: "Top", curatorName: "Apple" },
               relationships: { tracks: { data: [song("t1")] } },
+              type: "playlists",
             },
           ],
         },
+        match: /\/playlists\/p1\?/,
       },
     ]);
     const playlist = await provider.getPlaylist("p1");
@@ -141,20 +157,21 @@ describe("AppleProvider", () => {
   it("getPlaylist tolerates no tracks relationship", async () => {
     const { provider } = makeProvider([
       {
-        match: /\/playlists\/p2\?/,
         body: {
-          data: [{ id: "p2", type: "playlists", attributes: { name: "Bare" } }],
+          data: [{ attributes: { name: "Bare" }, id: "p2", type: "playlists" }],
         },
+        match: /\/playlists\/p2\?/,
       },
     ]);
-    expect((await provider.getPlaylist("p2")).tracks).toEqual([]);
+    const playlist = await provider.getPlaylist("p2");
+    expect(playlist.tracks).toEqual([]);
   });
 
   it("getArtistTopTracks maps every song", async () => {
     const { provider } = makeProvider([
       {
-        match: /\/artists\/a1\/view\/top-songs$/,
         body: { data: [song("t1"), song("t2")] },
+        match: /\/artists\/a1\/view\/top-songs$/,
       },
     ]);
     expect(await provider.getArtistTopTracks("a1")).toHaveLength(2);
@@ -165,23 +182,23 @@ describe("AppleProvider", () => {
     const { provider } = makeProvider(
       [
         {
-          match: /\/artists\/a1\/albums\?/,
           body: {
-            next: "/v1/catalog/us/artists/a1/albums?offset=30",
             data: [
               {
+                attributes: { artistName: "X", name: "One" },
                 id: "al1",
-                type: "albums",
-                attributes: { name: "One", artistName: "X" },
                 relationships: { tracks: { data: [song("t1")] } },
+                type: "albums",
               },
               {
+                attributes: { artistName: "X", name: "Two" },
                 id: "al2",
                 type: "albums",
-                attributes: { name: "Two", artistName: "X" },
               },
             ],
+            next: "/v1/catalog/us/artists/a1/albums?offset=30",
           },
+          match: /\/artists\/a1\/albums\?/,
         },
       ],
       cfg,
@@ -195,51 +212,57 @@ describe("AppleProvider", () => {
   it("getArtistAlbums is complete with no next page", async () => {
     const { provider } = makeProvider([
       {
-        match: /\/artists\/a2\/albums\?/,
         body: {
           data: [
-            { id: "al9", type: "albums", attributes: { name: "Solo", artistName: "X" } },
+            {
+              attributes: { artistName: "X", name: "Solo" },
+              id: "al9",
+              type: "albums",
+            },
           ],
         },
+        match: /\/artists\/a2\/albums\?/,
       },
     ]);
-    expect((await provider.getArtistAlbums("a2")).isPartial).toBe(false);
+    const artistAlbums = await provider.getArtistAlbums("a2");
+    expect(artistAlbums.isPartial).toBe(false);
   });
 
   it("search(artist) maps + tolerates missing results", async () => {
     const hit = makeProvider([
       {
-        match: /\/search\?/,
         body: {
           results: {
             artists: {
-              data: [{ id: "a1", type: "artists", attributes: { name: "X" } }],
+              data: [{ attributes: { name: "X" }, id: "a1", type: "artists" }],
             },
           },
         },
+        match: /\/search\?/,
       },
     ]);
     const results = await hit.provider.search("x", "artist");
     expect(results[0]?.type).toBe("artist");
-    const miss = makeProvider([{ match: /\/search\?/, body: {} }]);
+    const miss = makeProvider([{ body: {}, match: /\/search\?/ }]);
     expect(await miss.provider.search("x", "artist")).toEqual([]);
   });
 
   it("search(track) maps + tolerates missing results", async () => {
     const hit = makeProvider([
       {
-        match: /\/search\?/,
         body: { results: { songs: { data: [song("t1")] } } },
+        match: /\/search\?/,
       },
     ]);
-    expect((await hit.provider.search("a", "track"))[0]?.type).toBe("track");
-    const miss = makeProvider([{ match: /\/search\?/, body: {} }]);
+    const search2 = await hit.provider.search("a", "track");
+    expect(search2[0]?.type).toBe("track");
+    const miss = makeProvider([{ body: {}, match: /\/search\?/ }]);
     expect(await miss.provider.search("a", "track")).toEqual([]);
   });
 
   it("searchByIsrc filters by isrc", async () => {
     const { provider, urls } = makeProvider([
-      { match: /\/songs\?/, body: { data: [song("t1", "ISRC9")] } },
+      { body: { data: [song("t1", "ISRC9")] }, match: /\/songs\?/ },
     ]);
     expect(await provider.searchByIsrc("ISRC9")).toHaveLength(1);
     expect(urls[0]).toContain("filter%5Bisrc%5D=ISRC9");
@@ -249,8 +272,8 @@ describe("AppleProvider", () => {
     const cfg: AppleConfig = { ...DEFAULT_APPLE_CONFIG, batchSize: 2 };
     const { provider, urls } = makeProvider(
       [
-        { match: /ids=t1%2Ct2/, body: { data: [song("t1"), song("t2")] } },
-        { match: /ids=t3(&|$)/, body: { data: [song("t3")] } },
+        { body: { data: [song("t1"), song("t2")] }, match: /ids=t1%2Ct2/ },
+        { body: { data: [song("t3")] }, match: /ids=t3(&|$)/ },
       ],
       cfg,
     );

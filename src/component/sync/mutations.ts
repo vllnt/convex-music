@@ -1,15 +1,17 @@
 import { ConvexError, v } from "convex/values";
+
+import type { Provider } from "../../shared.js";
 import { api } from "../_generated/api.js";
 import type { Doc } from "../_generated/dataModel.js";
 import {
-  type MutationCtx,
   internalMutation,
   mutation,
+  type MutationCtx,
 } from "../_generated/server.js";
-import type { Provider } from "../../shared.js";
 import { isProviderReady, readRefreshEnabled } from "../config/queries.js";
 import { assertLimit } from "../guards.js";
 import { provider } from "../validators.js";
+
 import { stalenessWindowMs } from "./lifecycle.js";
 /** Default due rows processed per markStale run. */
 const DEFAULT_LIMIT = 200;
@@ -18,7 +20,7 @@ const MAX_LIMIT = 500;
 /**
  * Flip past-freshness-window catalog rows from `synced` to `stale` for a kind.
  * The freshness window scales by popularity (volatile-popular rows go stale
- * sooner). Returns how many were newly marked. The refresh sweep re-syncs
+ * sooner). Returns the count of newly marked rows. The refresh sweep re-syncs
  * stale rows; this is the detection half. Idempotent + bounded; mount-safe.
  * A no-op returning `0` until the host opts in with `setRefreshEnabled(true)`.
  */
@@ -28,58 +30,22 @@ export const markStale = mutation({
     limit: v.optional(v.number()),
     now: v.optional(v.number()),
   },
-  returns: v.number(),
   handler: async (ctx, args) => {
     const at = args.now ?? Date.now();
     const take = args.limit ?? DEFAULT_LIMIT;
-    if (!Number.isFinite(take) || !Number.isInteger(take) || take < 1 || take > MAX_LIMIT) {
-      throw new ConvexError({
-        code: "INVALID_LIMIT",
-        message: `limit must be an integer between 1 and ${MAX_LIMIT}`,
-      });
-    }
+    assertMarkLimit(take);
     // Opt-in: without `setRefreshEnabled(true)` nothing is ever flagged stale.
     if (!(await readRefreshEnabled(ctx))) return 0;
     // The refresh only claims stale rows that are due (`nextSyncAt` <= now), so
     // a row marked stale by a future `now` is made due now.
     const dueBy = Date.now();
-    if (args.kind === "artist") {
-      const rows = await ctx.db
-        .query("artists")
-        .withIndex("by_sync", (q) =>
-          q.eq("syncStatus", "synced").lte("nextSyncAt", at),
-        )
-        .take(take);
-      await Promise.all(
-        rows.map((row) =>
-          ctx.db.patch("artists", row._id, {
-            syncStatus: "stale",
-            updatedAt: at,
-            nextSyncAt: Math.min(row.nextSyncAt, dueBy),
-          }),
-        ),
-      );
-      if (rows.length === take) {
-        await ctx.scheduler.runAfter(0, api.sync.mutations.markStale, {
-          kind: args.kind,
-          limit: take,
-          now: at,
-        });
-      }
-      return rows.length;
-    }
-    const rows = await ctx.db
-      .query("tracks")
-      .withIndex("by_sync", (q) =>
-        q.eq("syncStatus", "synced").lte("nextSyncAt", at),
-      )
-      .take(take);
+    const rows = await dueSyncedRows(ctx, args.kind, { at, take });
     await Promise.all(
-      rows.map((row) =>
-        ctx.db.patch("tracks", row._id, {
+      rows.map((synced) =>
+        patchSync(ctx, synced, {
+          nextSyncAt: Math.min(synced.row.nextSyncAt, dueBy),
           syncStatus: "stale",
           updatedAt: at,
-          nextSyncAt: Math.min(row.nextSyncAt, dueBy),
         }),
       ),
     );
@@ -92,6 +58,7 @@ export const markStale = mutation({
     }
     return rows.length;
   },
+  returns: v.number(),
 });
 
 /** Default lease before a `running` row is considered stuck (10 min). */
@@ -106,7 +73,7 @@ const DEFAULT_SYNC_LEASE_MS = 10 * 60 * 1000;
  * `{ status: "claimed", providers }` with the claimed row's callable providers
  * (needing no credentials, or configured with `configure()`), or `null` when
  * none are stale. A stale row with no callable provider is marked `failed` with
- * a `lastSyncError` instead of being claimed, so it is not retried every sweep;
+ * a `lastSyncError` instead of being claimed, so the sweep stops retrying it;
  * after `MAX_UNREFRESHABLE_PER_CLAIM` such rows in one call it returns
  * `{ status: "capped" }` (more rows may still be stale) so the caller can claim
  * again. The re-import's upsert returns a claimed row to `synced`;
@@ -116,55 +83,36 @@ const DEFAULT_SYNC_LEASE_MS = 10 * 60 * 1000;
  */
 export const claimNextStale = internalMutation({
   args: { kind: v.union(v.literal("artist"), v.literal("track")) },
+  handler: async (ctx, args) => {
+    return await claimWithin(ctx, args.kind, {
+      left: MAX_UNREFRESHABLE_PER_CLAIM,
+      now: Date.now(),
+    });
+  },
   returns: v.union(
     v.null(),
     v.object({
-      status: v.literal("claimed"),
       id: v.string(),
       providers: v.array(v.object({ provider, providerId: v.string() })),
+      status: v.literal("claimed"),
     }),
     v.object({ status: v.literal("capped") }),
   ),
-  handler: async (ctx, args) => {
-    const now = Date.now();
-    for (let marked = 0; marked < MAX_UNREFRESHABLE_PER_CLAIM; marked++) {
-      const stale = await nextStale(ctx, args.kind, now);
-      if (stale === null) return null;
-      const ready: Array<{ provider: Provider; providerId: string }> = [];
-      for (const entry of stale.row.providers) {
-        if (await isProviderReady(ctx, entry.provider)) {
-          ready.push({ provider: entry.provider, providerId: entry.providerId });
-        }
-      }
-      if (ready.length === 0) {
-        // Terminal: retrying cannot succeed until the host configures a
-        // provider, so take the row out of the sweep with a clear error.
-        const names = stale.row.providers.map((entry) => entry.provider);
-        await patchSync(ctx, stale, {
-          syncStatus: "failed",
-          lastSyncError:
-            names.length === 0
-              ? "row has no provider to refresh from; import it from a provider to link one"
-              : `no configured provider to refresh from (${names.join(", ")}); call configure() for one of them, then re-import the row`,
-          updatedAt: now,
-        });
-        continue;
-      }
-      await patchSync(ctx, stale, { syncStatus: "running", updatedAt: now });
-      // Only the callable providers are refreshed, so an unconfigured one never
-      // records a failed import each sweep.
-      return { status: "claimed" as const, id: stale.row._id, providers: ready };
-    }
-    return { status: "capped" as const };
-  },
 });
 
 /** Waits before a row whose refresh failed for a temporary reason is tried again. */
 const REFRESH_BACKOFF_MS = {
   first: 60 * 60 * 1000,
-  second: 6 * 60 * 60 * 1000,
   later: 24 * 60 * 60 * 1000,
+  second: 6 * 60 * 60 * 1000,
 };
+
+/** The wait before try number `retries + 1`: 1 h, then 6 h, then 24 h. */
+function refreshBackoffMs(retries: number): number {
+  if (retries === 1) return REFRESH_BACKOFF_MS.first;
+  if (retries === 2) return REFRESH_BACKOFF_MS.second;
+  return REFRESH_BACKOFF_MS.later;
+}
 
 /**
  * An import error that a retry cannot fix: the provider no longer has the
@@ -174,30 +122,32 @@ const PERMANENT_REFRESH_ERROR = /API error (?:404|410)\b|" not found$/;
 
 /**
  * End a claimed refresh whose imports all failed, so the row is not left
- * `running` (the recover cron would put it back first in line, and a few rows
+ * `running` (the recover cron would put it back first in line, and a small set of rows
  * that always fail would take every sweep). When every import failed because
  * the provider no longer has the entity (404 / 410, "not found"), the row is
  * marked `failed` and the sweep stops picking it. Any other failure (timeout,
  * 5xx, 429, credentials) puts it back to `stale` with `nextSyncAt` pushed out
  * by 1 h, 6 h, then 24 h (`syncRetryCount` counts the tries); `claimNextStale`
- * only takes due rows, so it is not tried again before then. Both record
+ * only takes due rows, so the row waits until then. Both record
  * `lastSyncError: "refresh failed: <errors>"`. A row that is no longer
  * `running` is left alone; a later successful import sets it back to `synced`.
  */
 export const recordRefreshFailure = internalMutation({
   args: {
-    kind: v.union(v.literal("artist"), v.literal("track")),
     /** The row `claimNextStale` claimed. */
     id: v.string(),
+    kind: v.union(v.literal("artist"), v.literal("track")),
     /** The failed import requests; their `errorSummary` values decide the outcome. */
     requestIds: v.array(v.string()),
   },
-  returns: v.null(),
   handler: async (ctx, args) => {
     const errors = await Promise.all(
       args.requestIds.map(async (value) => {
         const requestId = ctx.db.normalizeId("importRequests", value);
-        const request = requestId === null ? null : await ctx.db.get("importRequests", requestId);
+        const request =
+          requestId === null
+            ? null
+            : await ctx.db.get("importRequests", requestId);
         return request?.errorSummary ?? "import request not found";
       }),
     );
@@ -206,14 +156,17 @@ export const recordRefreshFailure = internalMutation({
     if (args.kind === "artist") {
       const id = ctx.db.normalizeId("artists", args.id);
       const row = id === null ? null : await ctx.db.get("artists", id);
-      if (row?.syncStatus === "running") await ctx.db.patch("artists", row._id, fields(row));
+      if (row?.syncStatus === "running")
+        await ctx.db.patch("artists", row._id, fields(row));
       return null;
     }
     const id = ctx.db.normalizeId("tracks", args.id);
     const row = id === null ? null : await ctx.db.get("tracks", id);
-    if (row?.syncStatus === "running") await ctx.db.patch("tracks", row._id, fields(row));
+    if (row?.syncStatus === "running")
+      await ctx.db.patch("tracks", row._id, fields(row));
     return null;
   },
+  returns: v.null(),
 });
 
 /**
@@ -222,47 +175,49 @@ export const recordRefreshFailure = internalMutation({
  * example Spotify relinked the track to a new id with a new ISRC). The row is set
  * back to `synced` with its next refresh one staleness window away (by
  * popularity), as a successful refresh would. Without this the recover cron put
- * it back to `stale` with its old `nextSyncAt`, so it was claimed first on every
+ * it back to `stale` with its old `nextSyncAt`, so the sweep claimed it first on every
  * sweep and could starve the other stale rows. A row that is no longer `running`
  * (its own import already set it `synced`) is left alone.
  */
 export const endRefreshClaim = internalMutation({
   args: {
-    kind: v.union(v.literal("artist"), v.literal("track")),
     /** The row `claimNextStale` claimed. */
     id: v.string(),
+    kind: v.union(v.literal("artist"), v.literal("track")),
   },
-  returns: v.null(),
   handler: async (ctx, args) => {
     const now = Date.now();
     const fields = (row: { popularity?: number }) => ({
-      syncStatus: "synced" as const,
       lastSyncError: undefined,
-      syncRetryCount: undefined,
       nextSyncAt: now + stalenessWindowMs(row.popularity),
+      syncRetryCount: undefined,
+      syncStatus: "synced" as const,
       updatedAt: now,
     });
     if (args.kind === "artist") {
       const id = ctx.db.normalizeId("artists", args.id);
       const row = id === null ? null : await ctx.db.get("artists", id);
-      if (row?.syncStatus === "running") await ctx.db.patch("artists", row._id, fields(row));
+      if (row?.syncStatus === "running")
+        await ctx.db.patch("artists", row._id, fields(row));
       return null;
     }
     const id = ctx.db.normalizeId("tracks", args.id);
     const row = id === null ? null : await ctx.db.get("tracks", id);
-    if (row?.syncStatus === "running") await ctx.db.patch("tracks", row._id, fields(row));
+    if (row?.syncStatus === "running")
+      await ctx.db.patch("tracks", row._id, fields(row));
     return null;
   },
+  returns: v.null(),
 });
 
 /** Sync fields `recordRefreshFailure` writes. */
-interface RefreshFailureFields {
-  syncStatus: "failed" | "stale";
+type RefreshFailureFields = {
   lastSyncError: string;
-  updatedAt: number;
-  syncRetryCount?: number;
   nextSyncAt?: number;
-}
+  syncRetryCount?: number;
+  syncStatus: "failed" | "stale";
+  updatedAt: number;
+};
 
 /** The sync fields for a row whose refresh imports all failed with `errors`. */
 function refreshFailureFields(
@@ -272,20 +227,14 @@ function refreshFailureFields(
 ): RefreshFailureFields {
   const lastSyncError = `refresh failed: ${errors.join("; ")}`;
   if (errors.every((error) => PERMANENT_REFRESH_ERROR.test(error))) {
-    return { syncStatus: "failed", lastSyncError, updatedAt: now };
+    return { lastSyncError, syncStatus: "failed", updatedAt: now };
   }
   const retries = (row.syncRetryCount ?? 0) + 1;
-  const waitMs =
-    retries === 1
-      ? REFRESH_BACKOFF_MS.first
-      : retries === 2
-        ? REFRESH_BACKOFF_MS.second
-        : REFRESH_BACKOFF_MS.later;
   return {
-    syncStatus: "stale",
     lastSyncError,
+    nextSyncAt: now + refreshBackoffMs(retries),
     syncRetryCount: retries,
-    nextSyncAt: now + waitMs,
+    syncStatus: "stale",
     updatedAt: now,
   };
 }
@@ -296,9 +245,9 @@ function refreshFailureFields(
  */
 const MAX_UNREFRESHABLE_PER_CLAIM = 25;
 
-type StaleRow =
-  | { table: "artists"; row: Doc<"artists"> }
-  | { table: "tracks"; row: Doc<"tracks"> };
+type SyncRow =
+  | { row: Doc<"artists">; table: "artists" }
+  | { row: Doc<"tracks">; table: "tracks" };
 
 /**
  * The oldest due `stale` row of a kind (by the `by_sync` index: `nextSyncAt` at
@@ -309,45 +258,163 @@ async function nextStale(
   ctx: MutationCtx,
   kind: "artist" | "track",
   now: number,
-): Promise<StaleRow | null> {
+): Promise<null | SyncRow> {
   if (kind === "artist") {
     const row = await ctx.db
       .query("artists")
-      .withIndex("by_sync", (q) => q.eq("syncStatus", "stale").lte("nextSyncAt", now))
+      .withIndex("by_sync", (q) =>
+        q.eq("syncStatus", "stale").lte("nextSyncAt", now),
+      )
       .first();
-    return row === null ? null : { table: "artists", row };
+    return row === null ? null : { row, table: "artists" };
   }
   const row = await ctx.db
     .query("tracks")
-    .withIndex("by_sync", (q) => q.eq("syncStatus", "stale").lte("nextSyncAt", now))
+    .withIndex("by_sync", (q) =>
+      q.eq("syncStatus", "stale").lte("nextSyncAt", now),
+    )
     .first();
-  return row === null ? null : { table: "tracks", row };
+  return row === null ? null : { row, table: "tracks" };
 }
 
-/** Patch a claimed row's sync columns in its own table. */
+/** Patch a row's sync columns in its own table. */
 async function patchSync(
   ctx: MutationCtx,
-  stale: StaleRow,
+  stale: SyncRow,
   fields: {
-    syncStatus: "running" | "failed";
     lastSyncError?: string;
+    nextSyncAt?: number;
+    syncStatus: "failed" | "running" | "stale";
     updatedAt: number;
   },
 ): Promise<void> {
-  if (stale.table === "artists") {
-    await ctx.db.patch("artists", stale.row._id, fields);
-  } else {
-    await ctx.db.patch("tracks", stale.row._id, fields);
+  await (stale.table === "artists"
+    ? ctx.db.patch("artists", stale.row._id, fields)
+    : ctx.db.patch("tracks", stale.row._id, fields));
+}
+
+/** Reject a `markStale` limit that is not an integer in `1..MAX_LIMIT`. */
+function assertMarkLimit(take: number): void {
+  if (!Number.isInteger(take) || take < 1 || take > MAX_LIMIT) {
+    throw new ConvexError({
+      code: "INVALID_LIMIT",
+      message: `limit must be an integer between 1 and ${MAX_LIMIT}`,
+    });
   }
+}
+
+/** Up to `take` `synced` rows of a kind whose `nextSyncAt` is at or before `at`. */
+async function dueSyncedRows(
+  ctx: MutationCtx,
+  kind: "artist" | "track",
+  window: { at: number; take: number },
+): Promise<SyncRow[]> {
+  if (kind === "artist") {
+    const rows = await ctx.db
+      .query("artists")
+      .withIndex("by_sync", (q) =>
+        q.eq("syncStatus", "synced").lte("nextSyncAt", window.at),
+      )
+      .take(window.take);
+    return rows.map((row) => ({ row, table: "artists" }));
+  }
+  const rows = await ctx.db
+    .query("tracks")
+    .withIndex("by_sync", (q) =>
+      q.eq("syncStatus", "synced").lte("nextSyncAt", window.at),
+    )
+    .take(window.take);
+  return rows.map((row) => ({ row, table: "tracks" }));
+}
+
+/** Up to `take` `running` rows of a kind, by the `by_sync` index. */
+async function runningRows(
+  ctx: MutationCtx,
+  kind: "artist" | "track",
+  take: number,
+): Promise<SyncRow[]> {
+  if (kind === "artist") {
+    const rows = await ctx.db
+      .query("artists")
+      .withIndex("by_sync", (q) => q.eq("syncStatus", "running"))
+      .take(take);
+    return rows.map((row) => ({ row, table: "artists" }));
+  }
+  const rows = await ctx.db
+    .query("tracks")
+    .withIndex("by_sync", (q) => q.eq("syncStatus", "running"))
+    .take(take);
+  return rows.map((row) => ({ row, table: "tracks" }));
+}
+
+/** The providers on a row that are configured and callable now. */
+async function readyProviders(
+  ctx: MutationCtx,
+  entries: readonly { provider: Provider; providerId: string }[],
+): Promise<{ provider: Provider; providerId: string }[]> {
+  const ready: { provider: Provider; providerId: string }[] = [];
+  for (const entry of entries) {
+    if (await isProviderReady(ctx, entry.provider)) {
+      ready.push({ provider: entry.provider, providerId: entry.providerId });
+    }
+  }
+  return ready;
+}
+
+/** Why a row with no callable provider cannot be refreshed. */
+function unrefreshableError(
+  entries: readonly { provider: Provider }[],
+): string {
+  if (entries.length === 0) {
+    return "row has no provider to refresh from; import it from a provider to link one";
+  }
+  const names = entries.map((entry) => entry.provider).join(", ");
+  return `no configured provider to refresh from (${names}); call configure() for one of them, then re-import the row`;
+}
+
+/**
+ * Claim the next due stale row with a callable provider, marking up to `left`
+ * rows without one `failed` on the way: retrying those cannot succeed until the
+ * host configures a provider, so they leave the sweep with a clear error.
+ */
+async function claimWithin(
+  ctx: MutationCtx,
+  kind: "artist" | "track",
+  budget: { left: number; now: number },
+): Promise<
+  | null
+  | {
+      id: string;
+      providers: { provider: Provider; providerId: string }[];
+      status: "claimed";
+    }
+  | { status: "capped" }
+> {
+  if (budget.left === 0) return { status: "capped" };
+  const stale = await nextStale(ctx, kind, budget.now);
+  if (stale === null) return null;
+  const ready = await readyProviders(ctx, stale.row.providers);
+  if (ready.length === 0) {
+    await patchSync(ctx, stale, {
+      lastSyncError: unrefreshableError(stale.row.providers),
+      syncStatus: "failed",
+      updatedAt: budget.now,
+    });
+    return await claimWithin(ctx, kind, { ...budget, left: budget.left - 1 });
+  }
+  await patchSync(ctx, stale, { syncStatus: "running", updatedAt: budget.now });
+  // The refresh uses the callable providers alone, so an unconfigured one never
+  // records a failed import each sweep.
+  return { id: stale.row._id, providers: ready, status: "claimed" };
 }
 
 /**
  * Recover rows stuck in `running` past the lease (a re-sync that crashed before
  * completing) by salvaging them back to `stale` for re-pickup. Bounded +
- * idempotent; returns how many were recovered.
+ * idempotent; returns the count of recovered rows.
  *
  * Stuck = `updatedAt` older than `leaseMs` (default 10 min). A refresh re-syncs a
- * single row (one provider fetch + a few upserts) in seconds, so the lease is far
+ * single row (one provider fetch + a handful of upserts) in seconds, so the lease is far
  * longer than a healthy run; only a genuinely crashed run is reclaimed. If a
  * deployment runs much slower single-row refreshes, raise `leaseMs` above that
  * duration so a still-running sync is never false-positive reclaimed.
@@ -356,44 +423,21 @@ export const recoverStuckSyncs = mutation({
   args: {
     kind: v.union(v.literal("artist"), v.literal("track")),
     leaseMs: v.optional(v.number()),
-    now: v.optional(v.number()),
     limit: v.optional(v.number()),
+    now: v.optional(v.number()),
   },
-  returns: v.number(),
   handler: async (ctx, args) => {
     const at = args.now ?? Date.now();
     const cutoff = at - (args.leaseMs ?? DEFAULT_SYNC_LEASE_MS);
     assertLimit(args.limit, "limit", 0);
-    const take = args.limit ?? DEFAULT_LIMIT;
-    if (args.kind === "artist") {
-      const rows = await ctx.db
-        .query("artists")
-        .withIndex("by_sync", (q) => q.eq("syncStatus", "running"))
-        .take(take);
-      const stuck = rows.filter((row) => row.updatedAt < cutoff);
-      await Promise.all(
-        stuck.map((row) =>
-          ctx.db.patch("artists", row._id, {
-            syncStatus: "stale",
-            updatedAt: at,
-          }),
-        ),
-      );
-      return stuck.length;
-    }
-    const rows = await ctx.db
-      .query("tracks")
-      .withIndex("by_sync", (q) => q.eq("syncStatus", "running"))
-      .take(take);
-    const stuck = rows.filter((row) => row.updatedAt < cutoff);
+    const rows = await runningRows(ctx, args.kind, args.limit ?? DEFAULT_LIMIT);
+    const stuck = rows.filter((running) => running.row.updatedAt < cutoff);
     await Promise.all(
-      stuck.map((row) =>
-        ctx.db.patch("tracks", row._id, {
-          syncStatus: "stale",
-          updatedAt: at,
-        }),
+      stuck.map((running) =>
+        patchSync(ctx, running, { syncStatus: "stale", updatedAt: at }),
       ),
     );
     return stuck.length;
   },
+  returns: v.number(),
 });

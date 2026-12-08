@@ -7,9 +7,11 @@
 
 import { ActionCache } from "@convex-dev/action-cache";
 import { v } from "convex/values";
+
+import type { Provider } from "../../shared.js";
 import { components, internal } from "../_generated/api.js";
 import { type ActionCtx, internalAction } from "../_generated/server.js";
-import type { Provider } from "../../shared.js";
+
 import { signAppleDeveloperToken } from "./apple/jwt.js";
 import { createProvider } from "./registry.js";
 import { fetchSpotifyToken } from "./spotify/client.js";
@@ -49,30 +51,30 @@ function requireSecret(secrets: Record<string, string>, key: string): string {
 /** Fetch a Spotify client-credentials token (cached by action-cache). */
 export const spotifyTokenFetch = internalAction({
   args: { revision: v.number() },
-  returns: v.string(),
   handler: async (ctx): Promise<string> => {
     const secrets = await loadSecrets(ctx, "spotify");
-    const { accessToken } = await fetchSpotifyToken(
-      requireSecret(secrets, "clientId"),
-      requireSecret(secrets, "clientSecret"),
-    );
+    const { accessToken } = await fetchSpotifyToken({
+      clientId: requireSecret(secrets, "clientId"),
+      clientSecret: requireSecret(secrets, "clientSecret"),
+    });
     return accessToken;
   },
+  returns: v.string(),
 });
 
 /** Sign an Apple Music developer token (cached by action-cache). */
 export const appleTokenSign = internalAction({
   args: { revision: v.number() },
-  returns: v.string(),
   handler: async (ctx): Promise<string> => {
     const secrets = await loadSecrets(ctx, "apple");
     return signAppleDeveloperToken({
       issuer: requireSecret(secrets, "issuer"),
       keyId: requireSecret(secrets, "keyId"),
-      privateKeyPem: requireSecret(secrets, "privateKeyPem"),
       nowSec: Math.floor(Date.now() / 1000),
+      privateKeyPem: requireSecret(secrets, "privateKeyPem"),
     });
   },
+  returns: v.string(),
 });
 
 const spotifyTokenCache = new ActionCache(components.actionCache, {
@@ -105,9 +107,12 @@ export async function getProviderToken(
   prov: Provider,
 ): Promise<string> {
   const cacheCtx = ctx as unknown as TokenCacheCtx;
-  const revision = await ctx.runQuery(internal.config.queries.getProviderRevision, {
-    provider: prov,
-  });
+  const revision = await ctx.runQuery(
+    internal.config.queries.getProviderRevision,
+    {
+      provider: prov,
+    },
+  );
   if (prov === "spotify") {
     return await spotifyTokenCache.fetch(cacheCtx, { revision: revision ?? 0 });
   }

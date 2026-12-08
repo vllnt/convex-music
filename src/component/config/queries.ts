@@ -1,6 +1,7 @@
 import { v } from "convex/values";
-import { type QueryCtx, internalQuery } from "../_generated/server.js";
+
 import type { Provider } from "../../shared.js";
+import { internalQuery, type QueryCtx } from "../_generated/server.js";
 import { NEEDS_CREDENTIALS } from "../providers/registry.js";
 import { provider, providerSecrets } from "../validators.js";
 
@@ -31,8 +32,8 @@ export async function readRefreshEnabled(ctx: DbCtx): Promise<boolean> {
 /** Internal read of the refresh opt-in, for the refresh sweep action. */
 export const isRefreshEnabled = internalQuery({
   args: {},
-  returns: v.boolean(),
   handler: (ctx) => readRefreshEnabled(ctx),
+  returns: v.boolean(),
 });
 
 /**
@@ -42,7 +43,6 @@ export const isRefreshEnabled = internalQuery({
  */
 export const getProviderRevision = internalQuery({
   args: { provider },
-  returns: v.union(v.null(), v.number()),
   handler: async (ctx, args) => {
     const row = await ctx.db
       .query("providerConfig")
@@ -51,11 +51,11 @@ export const getProviderRevision = internalQuery({
     // v8 ignore next -- migration fallback for rows written before revisions existed
     return row === null ? null : (row.revision ?? 0);
   },
+  returns: v.union(v.null(), v.number()),
 });
 
 export const getProviderSecrets = internalQuery({
   args: { provider },
-  returns: v.union(v.null(), providerSecrets),
   handler: async (ctx, args) => {
     const row = await ctx.db
       .query("providerConfig")
@@ -63,4 +63,5 @@ export const getProviderSecrets = internalQuery({
       .unique();
     return row === null ? null : row.secrets;
   },
+  returns: v.union(v.null(), providerSecrets),
 });

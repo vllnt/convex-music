@@ -1,10 +1,11 @@
 import { ConvexError, v } from "convex/values";
+
 import { api } from "../_generated/api.js";
 import type { Doc, Id } from "../_generated/dataModel.js";
 import {
-  type MutationCtx,
   internalMutation,
   mutation,
+  type MutationCtx,
 } from "../_generated/server.js";
 import {
   artistTracksMode,
@@ -15,8 +16,13 @@ import {
   importTargetMode,
   provider,
 } from "../validators.js";
+
 import { buildDedupeKey } from "./dedupe.js";
-import { ACTIVE_STATUSES, type ImportStatus, assertTransition } from "./state.js";
+import {
+  ACTIVE_STATUSES,
+  assertTransition,
+  type ImportStatus,
+} from "./state.js";
 
 const MAINTENANCE_BATCH = 100;
 const MAX_MAINTENANCE_BATCH = 500;
@@ -25,7 +31,12 @@ const DEFAULT_RUNNING_LEASE_MS = 30 * 60 * 1000;
 const DEFAULT_TERMINAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function validateBatch(batch: number): void {
-  if (!Number.isFinite(batch) || !Number.isInteger(batch) || batch < 1 || batch > MAX_MAINTENANCE_BATCH) {
+  if (
+    !Number.isFinite(batch) ||
+    !Number.isInteger(batch) ||
+    batch < 1 ||
+    batch > MAX_MAINTENANCE_BATCH
+  ) {
     throw new ConvexError({
       code: "INVALID_BATCH",
       message: `batch must be an integer between 1 and ${MAX_MAINTENANCE_BATCH}`,
@@ -66,187 +77,191 @@ async function findActiveByDedupe(
  */
 export const createRequest = mutation({
   args: {
+    entityId: v.optional(v.string()),
     entityType: importEntityType,
-    requestType: importMode,
-    targetMode: importTargetMode,
-    providerScope: v.string(),
+    isrc: v.optional(v.string()),
+    name: v.optional(v.string()),
+    priority: v.optional(importPriority),
     provider: v.optional(provider),
     providerId: v.optional(v.string()),
-    entityId: v.optional(v.string()),
-    name: v.optional(v.string()),
-    isrc: v.optional(v.string()),
-    url: v.optional(v.string()),
-    withTracks: v.optional(v.boolean()),
+    providerScope: v.string(),
+    requestType: importMode,
+    targetMode: importTargetMode,
     tracks: v.optional(artistTracksMode),
+    url: v.optional(v.string()),
     withAlbum: v.optional(v.boolean()),
-    priority: v.optional(importPriority),
+    withTracks: v.optional(v.boolean()),
   },
-  returns: v.object({
-    requestId: v.id("importRequests"),
-    deduped: v.boolean(),
-    status: importStatus,
-  }),
   handler: async (
     ctx,
     args,
   ): Promise<{
-    requestId: Id<"importRequests">;
     deduped: boolean;
+    requestId: Id<"importRequests">;
     status: ImportStatus;
   }> => {
     const dedupeKey = buildDedupeKey(args);
     const active = await findActiveByDedupe(ctx, dedupeKey);
     if (active !== null) {
-      return { requestId: active._id, deduped: true, status: active.status };
+      return { deduped: true, requestId: active._id, status: active.status };
     }
     const now = Date.now();
+    // The validator leaves out the optional args a caller did not pass;
+    // `tracks` and `withAlbum` only shape the dedupe key.
+    const { priority, tracks, withAlbum, ...stored } = args;
     const requestId = await ctx.db.insert("importRequests", {
-      entityType: args.entityType,
-      requestType: args.requestType,
-      targetMode: args.targetMode,
-      providerScope: args.providerScope,
-      provider: args.provider,
-      providerId: args.providerId,
-      entityId: args.entityId,
-      name: args.name,
-      isrc: args.isrc,
-      url: args.url,
-      withTracks: args.withTracks,
-      priority: args.priority ?? "normal",
-      status: "queued",
+      ...stored,
       dedupeKey,
-      retryCount: 0,
+      priority: priority ?? "normal",
       requestedAt: now,
+      retryCount: 0,
+      status: "queued",
       updatedAt: now,
     });
-    return { requestId, deduped: false, status: "queued" };
+    return { deduped: false, requestId, status: "queued" };
   },
+  returns: v.object({
+    deduped: v.boolean(),
+    requestId: v.id("importRequests"),
+    status: importStatus,
+  }),
 });
 
 /** Optional columns a transition may also write. */
-interface TransitionExtra {
-  startedAt?: number;
-  finishedAt?: number;
-  resolvedArtistId?: Id<"artists">;
-  resolvedTrackId?: Id<"tracks">;
-  resolvedPlaylistId?: Id<"playlists">;
-  resolvedAlbumId?: Id<"albums">;
-  resultSummary?: string;
+type TransitionExtra = {
   errorSummary?: string;
-}
+  finishedAt?: number;
+  resolvedAlbumId?: Id<"albums">;
+  resolvedArtistId?: Id<"artists">;
+  resolvedPlaylistId?: Id<"playlists">;
+  resolvedTrackId?: Id<"tracks">;
+  resultSummary?: string;
+  startedAt?: number;
+};
 
 /**
  * Read-check-set in one transaction: load the request, assert the transition is
  * legal for its CURRENT status (no blind patch-by-id), then apply it. This makes
  * an out-of-order or duplicate drive (e.g. re-running a `completed` request)
- * throw instead of silently corrupting the row, and rejects a missing request.
+ * throw instead of corrupting the row with no error, and rejects a missing request.
  */
 async function applyTransition(
   ctx: MutationCtx,
   requestId: Id<"importRequests">,
-  to: ImportStatus,
-  extra: TransitionExtra = {},
+  transition: TransitionExtra & { to: ImportStatus },
 ): Promise<void> {
+  const { to, ...extra } = transition;
   const request = await ctx.db.get("importRequests", requestId);
   if (request === null) {
     throw new Error(`import request not found: ${requestId}`);
   }
   assertTransition(request.status, to);
-  await ctx.db.patch("importRequests", requestId, { status: to, updatedAt: Date.now(), ...extra });
+  await ctx.db.patch("importRequests", requestId, {
+    status: to,
+    updatedAt: Date.now(),
+    ...extra,
+  });
 }
 
 /** queued → claimed. */
 export const markClaimed = internalMutation({
   args: { requestId: v.id("importRequests") },
-  returns: v.null(),
   handler: async (ctx, args) => {
-    await applyTransition(ctx, args.requestId, "claimed");
+    await applyTransition(ctx, args.requestId, { to: "claimed" });
     return null;
   },
+  returns: v.null(),
 });
 
 export const markStarted = internalMutation({
   args: { requestId: v.id("importRequests") },
-  returns: v.null(),
   handler: async (ctx, args) => {
-    await applyTransition(ctx, args.requestId, "claimed");
-    await applyTransition(ctx, args.requestId, "running", {
+    await applyTransition(ctx, args.requestId, { to: "claimed" });
+    await applyTransition(ctx, args.requestId, {
       startedAt: Date.now(),
+      to: "running",
     });
     return null;
   },
+  returns: v.null(),
 });
 
 /** claimed → running. */
 export const markRunning = internalMutation({
   args: { requestId: v.id("importRequests") },
-  returns: v.null(),
   handler: async (ctx, args) => {
-    await applyTransition(ctx, args.requestId, "running", {
+    await applyTransition(ctx, args.requestId, {
       startedAt: Date.now(),
+      to: "running",
     });
     return null;
   },
+  returns: v.null(),
 });
 
 /** running → completed, recording what was resolved. */
 export const markCompleted = internalMutation({
   args: {
     requestId: v.id("importRequests"),
-    resolvedArtistId: v.optional(v.id("artists")),
-    resolvedTrackId: v.optional(v.id("tracks")),
-    resolvedPlaylistId: v.optional(v.id("playlists")),
     resolvedAlbumId: v.optional(v.id("albums")),
+    resolvedArtistId: v.optional(v.id("artists")),
+    resolvedPlaylistId: v.optional(v.id("playlists")),
+    resolvedTrackId: v.optional(v.id("tracks")),
     resultSummary: v.optional(v.string()),
   },
-  returns: v.null(),
   handler: async (ctx, args) => {
-    await applyTransition(ctx, args.requestId, "completed", {
+    const { requestId, ...resolved } = args;
+    await applyTransition(ctx, requestId, {
       finishedAt: Date.now(),
-      resolvedArtistId: args.resolvedArtistId,
-      resolvedTrackId: args.resolvedTrackId,
-      resolvedPlaylistId: args.resolvedPlaylistId,
-      resolvedAlbumId: args.resolvedAlbumId,
-      resultSummary: args.resultSummary,
+      to: "completed",
+      ...resolved,
     });
     return null;
   },
+  returns: v.null(),
 });
 
 /** Move abandoned active imports to terminal stale so future calls can create fresh work. */
 export const heartbeat = internalMutation({
   args: { requestId: v.id("importRequests") },
-  returns: v.null(),
   handler: async (ctx, args) => {
     const request = await ctx.db.get("importRequests", args.requestId);
-    if (request === null || request.status !== "running") {
+    if (request?.status !== "running") {
       throw new ConvexError({
         code: "IMPORT_LEASE_LOST",
         message: "import request is no longer running",
       });
     }
-    await ctx.db.patch("importRequests", request._id, { updatedAt: Date.now() });
+    await ctx.db.patch("importRequests", request._id, {
+      updatedAt: Date.now(),
+    });
     return null;
   },
+  returns: v.null(),
 });
+
+/** How long an active request may go without an update before it counts as abandoned. */
+function leaseFor(status: ImportStatus): number {
+  return status === "running"
+    ? DEFAULT_RUNNING_LEASE_MS
+    : DEFAULT_ACTIVE_LEASE_MS;
+}
 
 export const recoverAbandoned = mutation({
   args: {
+    batch: v.optional(v.number()),
+    before: v.optional(v.number()),
     status: v.union(
       v.literal("queued"),
       v.literal("claimed"),
       v.literal("running"),
       v.literal("retry_waiting"),
     ),
-    before: v.optional(v.number()),
-    batch: v.optional(v.number()),
   },
-  returns: v.number(),
   handler: async (ctx, args) => {
     const batch = args.batch ?? MAINTENANCE_BATCH;
     validateBatch(batch);
-    const leaseMs =
-      args.status === "running" ? DEFAULT_RUNNING_LEASE_MS : DEFAULT_ACTIVE_LEASE_MS;
+    const leaseMs = leaseFor(args.status);
     const before = args.before ?? Date.now() - leaseMs;
     const abandoned = await ctx.db
       .query("importRequests")
@@ -257,35 +272,35 @@ export const recoverAbandoned = mutation({
     const now = Date.now();
     for (const request of abandoned) {
       await ctx.db.patch("importRequests", request._id, {
-        status: "stale",
-        finishedAt: now,
-        updatedAt: now,
         errorSummary: "abandoned import recovered by maintenance",
+        finishedAt: now,
+        status: "stale",
+        updatedAt: now,
       });
     }
     if (abandoned.length === batch) {
       await ctx.scheduler.runAfter(0, api.imports.mutations.recoverAbandoned, {
-        status: args.status,
-        before,
         batch,
+        before,
+        status: args.status,
       });
     }
     return abandoned.length;
   },
+  returns: v.number(),
 });
 
 export const pruneTerminal = mutation({
   args: {
+    batch: v.optional(v.number()),
+    before: v.optional(v.number()),
     status: v.union(
       v.literal("completed"),
       v.literal("failed"),
       v.literal("canceled"),
       v.literal("stale"),
     ),
-    before: v.optional(v.number()),
-    batch: v.optional(v.number()),
   },
-  returns: v.number(),
   handler: async (ctx, args) => {
     const batch = args.batch ?? MAINTENANCE_BATCH;
     validateBatch(batch);
@@ -301,28 +316,31 @@ export const pruneTerminal = mutation({
     }
     if (terminal.length === batch) {
       await ctx.scheduler.runAfter(0, api.imports.mutations.pruneTerminal, {
-        status: args.status,
-        before,
         batch,
+        before,
+        status: args.status,
       });
     }
     return terminal.length;
   },
+  returns: v.number(),
 });
 
 /** running → failed | stale, recording the error. */
 export const markFailed = internalMutation({
   args: {
+    errorSummary: v.string(),
     requestId: v.id("importRequests"),
     status: v.union(v.literal("failed"), v.literal("stale")),
-    errorSummary: v.string(),
   },
-  returns: v.null(),
   handler: async (ctx, args) => {
-    await applyTransition(ctx, args.requestId, args.status, {
-      finishedAt: Date.now(),
+    await applyTransition(ctx, args.requestId, {
       errorSummary: args.errorSummary,
+
+      finishedAt: Date.now(),
+      to: args.status,
     });
     return null;
   },
+  returns: v.null(),
 });

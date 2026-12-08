@@ -8,10 +8,11 @@
 
 import {
   DEFAULT_RETRY_CONFIG,
-  type FetchDeps,
-  type RetryConfig,
   defaultFetchDeps,
+  type FetchDeps,
   fetchJson,
+  type QueryPairs,
+  type RetryConfig,
 } from "../fetch.js";
 import type {
   ArtistAlbumsResult,
@@ -22,6 +23,7 @@ import type {
   ProviderSearchResult,
   ProviderTrack,
 } from "../types.js";
+
 import { mapWikidataArtist } from "./mappers.js";
 import type {
   WikidataEntitiesResponse,
@@ -29,19 +31,19 @@ import type {
 } from "./types.js";
 
 /** Tunable Wikidata settings. */
-export interface WikidataConfig {
+export type WikidataConfig = {
   apiUrl: string;
-  userAgent: string;
   retry: RetryConfig;
   searchLimit: number;
-}
+  userAgent: string;
+};
 
 /** Default Wikidata settings. */
 export const DEFAULT_WIKIDATA_CONFIG: WikidataConfig = {
   apiUrl: "https://www.wikidata.org/w/api.php",
-  userAgent: "vllnt-convex-music/0.1 (https://github.com/vllnt/convex-music)",
   retry: DEFAULT_RETRY_CONFIG,
   searchLimit: 10,
+  userAgent: "vllnt-convex-music/0.1 (https://github.com/vllnt/convex-music)",
 };
 
 /** A method Wikidata (facts-only) does not serve. */
@@ -59,29 +61,27 @@ export class WikidataProvider implements MusicProvider {
     private readonly deps: FetchDeps = defaultFetchDeps,
   ) {}
 
-  private async api<T>(params: Record<string, string>): Promise<T> {
+  private async api<T>(parameters: QueryPairs): Promise<T> {
     const url = new URL(this.cfg.apiUrl);
     url.searchParams.set("format", "json");
-    for (const [key, value] of Object.entries(params)) {
+    for (const [key, value] of parameters) {
       url.searchParams.set(key, value);
     }
-    return fetchJson<T>(
-      "wikidata",
-      url.toString(),
-      { headers: { "User-Agent": this.cfg.userAgent } },
-      this.cfg.retry,
-      this.deps,
-    );
+    return fetchJson<T>("wikidata", url.toString(), {
+      deps: this.deps,
+      init: { headers: { "User-Agent": this.cfg.userAgent } },
+      retry: this.cfg.retry,
+    });
   }
 
   async getArtist(externalId: string): Promise<ProviderArtist> {
-    const res = await this.api<WikidataEntitiesResponse>({
-      action: "wbgetentities",
-      ids: externalId,
-      props: "labels|claims",
-      languages: "en",
-    });
-    const entity = res.entities?.[externalId];
+    const response = await this.api<WikidataEntitiesResponse>([
+      ["action", "wbgetentities"],
+      ["ids", externalId],
+      ["props", "labels|claims"],
+      ["languages", "en"],
+    ]);
+    const entity = response.entities?.[externalId];
     if (entity === undefined) {
       throw new Error(`wikidata: entity "${externalId}" not found`);
     }
@@ -93,22 +93,20 @@ export class WikidataProvider implements MusicProvider {
     type: "artist" | "track",
   ): Promise<ProviderSearchResult[]> {
     if (type === "artist") {
-      const res = await this.api<WikidataSearchResponse>({
-        action: "wbsearchentities",
-        search: query,
-        language: "en",
-        type: "item",
-        limit: String(this.cfg.searchLimit),
-      });
-      return (res.search ?? []).map(
-        (hit): ProviderSearchResult => ({
-          type: "artist",
-          data: {
-            externalId: hit.id,
-            value: { name: hit.label ?? "", genres: [] },
-          },
-        }),
-      );
+      const response = await this.api<WikidataSearchResponse>([
+        ["action", "wbsearchentities"],
+        ["search", query],
+        ["language", "en"],
+        ["type", "item"],
+        ["limit", String(this.cfg.searchLimit)],
+      ]);
+      return (response.search ?? []).map((hit): ProviderSearchResult => ({
+        data: {
+          externalId: hit.id,
+          value: { genres: [], name: hit.label ?? "" },
+        },
+        type: "artist",
+      }));
     }
     return [];
   }

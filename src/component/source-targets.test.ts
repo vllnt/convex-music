@@ -3,6 +3,7 @@ import { register as registerActionCache } from "@convex-dev/action-cache/test";
 import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
+
 import { api } from "./_generated/api.js";
 import schema from "./schema.js";
 import { SOURCE_TARGETS, sourceTarget } from "./sources/mutations.js";
@@ -29,17 +30,19 @@ test("the sweep skips an unsupported source stored before addSource checked it",
   registerRateLimiter(t, "rateLimiter");
   await t.run(async (ctx) => {
     await ctx.db.insert("sources", {
-      kind: "artist",
       by: "isrc",
-      value: "legacy",
-      provider: "spotify",
-      enabled: true,
       createdAt: 0,
+      enabled: true,
+      kind: "artist",
+      provider: "spotify",
       updatedAt: 0,
+      value: "legacy",
     });
   });
 
-  expect(await t.action(api.sources.actions.runAutoImport, { now: 1000 })).toEqual({
+  expect(
+    await t.action(api.sources.actions.runAutoImport, { now: 1000 }),
+  ).toEqual({
     imported: 0,
     skipped: 1,
   });

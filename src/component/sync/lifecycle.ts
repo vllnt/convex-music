@@ -1,31 +1,25 @@
 /** Freshness-sync states of a catalog row. */
-export type SyncStatus =
-  | "pending"
-  | "running"
-  | "synced"
-  | "failed"
-  | "stale";
+export type SyncStatus = "failed" | "pending" | "running" | "stale" | "synced";
 
 /** Data-quality repair states of a catalog row. */
 export type RepairStatus =
-  | "clean"
-  | "needs_repair"
-  | "repairing"
-  | "failed_repair";
+  "clean" | "failed_repair" | "needs_repair" | "repairing";
 
 const SYNC_TRANSITIONS: Record<SyncStatus, readonly SyncStatus[]> = {
+  failed: ["running", "synced", "failed", "stale"],
   pending: ["running", "synced", "failed"],
   running: ["synced", "failed", "stale"],
-  synced: ["stale"],
-  failed: ["running", "synced", "failed", "stale"],
   stale: ["running", "synced"],
+  synced: ["stale"],
 };
 
 const REPAIR_TRANSITIONS: Record<RepairStatus, readonly RepairStatus[]> = {
   clean: ["needs_repair"],
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- stored status value
+  failed_repair: [],
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- stored status value
   needs_repair: ["repairing"],
   repairing: ["clean", "needs_repair", "failed_repair"],
-  failed_repair: [],
 };
 
 /** Whether `from → to` is a legal sync transition. */
@@ -83,15 +77,15 @@ export function shouldSyncRetry(retryCount: number): boolean {
 
 export const STALENESS_MS = {
   high: 7 * 24 * 60 * 60 * 1000,
-  medium: 30 * 24 * 60 * 60 * 1000,
   low: 90 * 24 * 60 * 60 * 1000,
+  medium: 30 * 24 * 60 * 60 * 1000,
 } as const;
 
 /**
  * The freshness window for an entity by popularity: HIGH (≥70) = 7d, MEDIUM
  * (≥40) = 30d, LOW (or unknown) = 90d. Volatile-popular rows refresh faster.
  */
-export function stalenessWindowMs(popularity: number | undefined): number {
+export function stalenessWindowMs(popularity?: number): number {
   if (popularity === undefined) return STALENESS_MS.low;
   if (popularity >= 70) return STALENESS_MS.high;
   if (popularity >= 40) return STALENESS_MS.medium;

@@ -8,22 +8,30 @@
 
 import type { FunctionArgs } from "convex/server";
 import { type ObjectType, v } from "convex/values";
+
+import type { Provider } from "../../shared.js";
+import { definedProps } from "../../shared.js";
 import { api, internal } from "../_generated/api.js";
 import type { Id } from "../_generated/dataModel.js";
 import {
-  type ActionCtx,
   action,
+  type ActionCtx,
   internalAction,
 } from "../_generated/server.js";
-import type { Provider } from "../../shared.js";
 import {
   IMPORT_CONCURRENCY,
   upsertCreditedArtists,
   upsertTracksBatched,
 } from "../catalog/promote.js";
+import { assertLimit } from "../guards.js";
 import { adapterFor } from "../providers/actions.js";
 import { mapWithConcurrency } from "../providers/fetch.js";
-import type { MusicProvider, ProviderTrack } from "../providers/types.js";
+import type {
+  MusicProvider,
+  ProviderAlbum,
+  ProviderPlaylist,
+  ProviderTrack,
+} from "../providers/types.js";
 import {
   artistTracksMode,
   importMode,
@@ -31,10 +39,13 @@ import {
   importStatus,
   provider,
 } from "../validators.js";
-import type { ImportStatus } from "./state.js";
-import { assertLimit } from "../guards.js";
 
-async function heartbeat(ctx: ActionCtx, requestId: Id<"importRequests">): Promise<void> {
+import type { ImportStatus } from "./state.js";
+
+async function heartbeat(
+  ctx: ActionCtx,
+  requestId: Id<"importRequests">,
+): Promise<void> {
   await ctx.runMutation(internal.imports.mutations.heartbeat, { requestId });
 }
 
@@ -55,7 +66,7 @@ async function runOrDedupe(
   createArgs: FunctionArgs<typeof api.imports.mutations.createRequest>,
   run: (requestId: Id<"importRequests">) => Promise<{ status: ImportStatus }>,
 ): Promise<ImportOutcome> {
-  const { requestId, deduped, status } = await ctx.runMutation(
+  const { deduped, requestId, status } = await ctx.runMutation(
     api.imports.mutations.createRequest,
     createArgs,
   );
@@ -66,57 +77,141 @@ async function runOrDedupe(
   return { requestId, status: result.status };
 }
 
+/** Every track of every album of an artist, album by album. */
+async function albumTracks(
+  adapter: MusicProvider,
+  externalId: string,
+): Promise<ProviderTrack[]> {
+  const { albums } = await adapter.getArtistAlbums(externalId);
+  return albums.flatMap((album) => album.tracks);
+}
+
+/** What `promoteTracks` stores tracks for. */
+type PromoteJob = {
+  adapter: MusicProvider;
+  /** Listed first on every track (artist imports pass their artist). */
+  leadArtistId?: Id<"artists">;
+  /**
+   * Receives a failed ISRC lookup; the tracks that already have an ISRC are
+   * still stored (artist imports). Without it the lookup error is thrown
+   * (album and playlist imports).
+   */
+  onLookupError?: (error: unknown) => void;
+  provider: Provider;
+};
+
+/**
+ * The ISRC-bearing tracks, plus the ISRC-less ones the adapter's batch fetch
+ * recovers (when it has one); the others are dropped.
+ */
+async function tracksWithIsrc(
+  job: PromoteJob,
+  tracks: ProviderTrack[],
+): Promise<ProviderTrack[]> {
+  const promotable = tracks.filter((track) => track.value.isrc !== undefined);
+  const needsEnrich = tracks.filter((track) => track.value.isrc === undefined);
+  if (needsEnrich.length === 0 || job.adapter.getSeveralTracks === undefined) {
+    return promotable;
+  }
+  try {
+    const severalTracks = await job.adapter.getSeveralTracks(
+      needsEnrich.map((track) => track.externalId),
+    );
+    return [
+      ...promotable,
+      ...severalTracks.filter((track) => track.value.isrc !== undefined),
+    ];
+  } catch (error) {
+    if (job.onLookupError === undefined) throw error;
+    job.onLookupError(error);
+    return promotable;
+  }
+}
+
 /**
  * Promote a list of provider tracks into the catalog: keep the ISRC-bearing
- * ones, recover ISRC-less ones via the adapter's batch fetch when supported
- * (else drop them), and upsert each track + its credited artists. Returns the
- * unified track ids. Shared by the artist, playlist + album import traversals;
- * an artist import passes its artist as `leadArtistId`, which every track then
- * lists first. When `onLookupError` is given, a failed ISRC lookup is passed to
- * it and the tracks that already have an ISRC are still stored (artist
- * imports); without it the lookup error is thrown (album and playlist imports).
+ * ones (recovering ISRC-less ones when the adapter can) and upsert each track
+ * + its credited artists. Returns the unified track ids. Shared by the artist,
+ * playlist + album import traversals.
  */
 async function promoteTracks(
   ctx: ActionCtx,
-  prov: Provider,
-  adapter: MusicProvider,
+  job: PromoteJob,
   tracks: ProviderTrack[],
-  leadArtistId?: Id<"artists">,
-  onLookupError?: (error: unknown) => void,
-): Promise<Array<Id<"tracks">>> {
-  const promotable = tracks.filter((track) => track.value.isrc !== undefined);
-  const needsEnrich = tracks.filter((track) => track.value.isrc === undefined);
-  let enriched: ProviderTrack[] = [];
-  if (needsEnrich.length > 0 && adapter.getSeveralTracks !== undefined) {
-    try {
-      enriched = (
-        await adapter.getSeveralTracks(needsEnrich.map((track) => track.externalId))
-      ).filter((track) => track.value.isrc !== undefined);
-    } catch (err) {
-      if (onLookupError === undefined) throw err;
-      onLookupError(err);
-    }
-  }
+): Promise<Id<"tracks">[]> {
   const withArtists = await mapWithConcurrency(
-    [...promotable, ...enriched],
+    await tracksWithIsrc(job, tracks),
     IMPORT_CONCURRENCY,
     async (track) => ({
+      artistIds: withLead(
+        job.leadArtistId,
+        await upsertCreditedArtists(ctx, job.provider, track.value.artists),
+      ),
       externalId: track.externalId,
       value: track.value,
-      artistIds: withLead(
-        leadArtistId,
-        await upsertCreditedArtists(ctx, prov, track.value.artists),
-      ),
     }),
   );
-  return await upsertTracksBatched(ctx, prov, withArtists);
+  return await upsertTracksBatched(ctx, job.provider, withArtists);
+}
+
+/** What a finished traversal records on its request. */
+type CompletedFields = Omit<
+  FunctionArgs<typeof internal.imports.mutations.markCompleted>,
+  "requestId"
+>;
+
+/** The adapter for an import by provider id; throws when the id is empty. */
+async function adapterForId(
+  ctx: ActionCtx,
+  args: { provider: Provider; providerId: string },
+  kind: "album" | "playlist" | "track",
+): Promise<MusicProvider> {
+  if (args.providerId === "") {
+    throw new Error(`${kind} import requires a providerId`);
+  }
+  return await adapterFor(ctx, args.provider);
+}
+
+/**
+ * Mark a request started, run its traversal, then mark it completed with the
+ * fields the traversal returns, or failed with the error it throws.
+ */
+async function runRequest(
+  ctx: ActionCtx,
+  requestId: Id<"importRequests">,
+  traverse: () => Promise<CompletedFields>,
+): Promise<{ status: "completed" | "failed" }> {
+  await ctx.runMutation(internal.imports.mutations.markStarted, { requestId });
+  try {
+    const completed = await traverse();
+    await ctx.runMutation(internal.imports.mutations.markCompleted, {
+      requestId,
+      ...completed,
+    });
+    return { status: "completed" };
+  } catch (error) {
+    await ctx.runMutation(internal.imports.mutations.markFailed, {
+      errorSummary: String(error),
+      requestId,
+      status: "failed",
+    });
+    return { status: "failed" };
+  }
+}
+
+/** The first `limit` tracks, or every track without a limit. */
+function firstTracks(
+  tracks: ProviderTrack[],
+  limit: number | undefined,
+): ProviderTrack[] {
+  return limit === undefined ? tracks : tracks.slice(0, limit);
 }
 
 /** Put `lead` first in `ids`, once. */
 function withLead(
   lead: Id<"artists"> | undefined,
-  ids: Array<Id<"artists">>,
-): Array<Id<"artists">> {
+  ids: Id<"artists">[],
+): Id<"artists">[] {
   return lead === undefined ? ids : [lead, ...ids.filter((id) => id !== lead)];
 }
 
@@ -126,108 +221,128 @@ function withLead(
  * request. Returns the terminal status.
  */
 const runArtistImportArgs = {
-  requestId: v.id("importRequests"),
-  provider,
-  targetMode: artistTargetMode,
   name: v.string(),
+  provider,
   providerId: v.string(),
-  withTracks: v.optional(v.boolean()),
+  requestId: v.id("importRequests"),
+  targetMode: artistTargetMode,
   tracks: v.optional(artistTracksMode),
+  withTracks: v.optional(v.boolean()),
 };
+
+/** Find an artist by name with the provider's search; throws when none matches. */
+async function searchArtist(
+  ctx: ActionCtx,
+  args: { name: string; provider: Provider },
+): Promise<{ adapter: MusicProvider; externalId: string }> {
+  const adapter = await adapterFor(ctx, args.provider);
+  const [first] = await adapter.search(args.name, "artist");
+  if (first === undefined) {
+    throw new Error(`no artist found for "${args.name}"`);
+  }
+  return { adapter, externalId: first.data.externalId };
+}
+
+/** The adapter and provider id of the artist an import names (by name or id). */
+async function resolveArtist(
+  ctx: ActionCtx,
+  args: ObjectType<typeof runArtistImportArgs>,
+): Promise<{ adapter: MusicProvider; externalId: string }> {
+  const found =
+    args.targetMode === "name" ? await searchArtist(ctx, args) : null;
+  const externalId = found?.externalId ?? args.providerId;
+  if (externalId === "") {
+    throw new Error("import by providerId requires a providerId");
+  }
+  return {
+    adapter: found?.adapter ?? (await adapterFor(ctx, args.provider)),
+    externalId,
+  };
+}
+
+/**
+ * Store an imported artist's tracks: none, its top tracks, or every album
+ * track (`all`). Partial-failure tolerance: a failed tracks sub-step (e.g. a
+ * provider 403 on top-tracks, or a facts-only provider rejecting albums) must
+ * NOT fail the whole artist import, since the artist is already promoted; the
+ * error is returned (not swallowed) and the import completes partial.
+ * Album tracks carry no ISRC on some providers (Spotify), so they are looked
+ * up like album and playlist tracks before they can be stored; if that lookup
+ * fails, the tracks that have an ISRC are still stored.
+ */
+async function importArtistTracks(
+  ctx: ActionCtx,
+  job: PromoteJob & { externalId: string; requestId: Id<"importRequests"> },
+  mode: "all" | "none" | "top",
+): Promise<{ count: number; error?: string }> {
+  if (mode === "none") return { count: 0 };
+  let error: string | undefined;
+  try {
+    const fetched =
+      mode === "all"
+        ? await albumTracks(job.adapter, job.externalId)
+        : await job.adapter.getArtistTopTracks(job.externalId);
+    await heartbeat(ctx, job.requestId);
+    const trackIds = await promoteTracks(
+      ctx,
+      {
+        ...job,
+        onLookupError: (lookupError) => {
+          error = String(lookupError);
+        },
+      },
+      fetched,
+    );
+    return { count: trackIds.length, ...definedProps({ error }) };
+  } catch (error_) {
+    return { count: 0, error: String(error_) };
+  }
+}
+
+async function traverseArtist(
+  ctx: ActionCtx,
+  args: ObjectType<typeof runArtistImportArgs>,
+): Promise<CompletedFields> {
+  const { adapter, externalId } = await resolveArtist(ctx, args);
+  const result = await adapter.getArtist(externalId);
+  await heartbeat(ctx, args.requestId);
+  const artistId = await ctx.runMutation(api.catalog.mutations.upsertArtist, {
+    externalId: result.externalId,
+    provider: args.provider,
+    value: result.value,
+  });
+  const tracks = await importArtistTracks(
+    ctx,
+    {
+      adapter,
+      externalId,
+      leadArtistId: artistId,
+      provider: args.provider,
+      requestId: args.requestId,
+    },
+    // `tracks` is the typed depth; `withTracks: true` stays a back-compat
+    // alias for `top`.
+    args.tracks ?? (args.withTracks === true ? "top" : "none"),
+  );
+  const partial =
+    tracks.error === undefined ? "" : `, tracks partial: ${tracks.error}`;
+  return {
+    resolvedArtistId: artistId,
+    resultSummary: `imported artist ${result.value.name} (+${tracks.count} tracks${partial})`,
+  };
+}
 
 async function runArtistImportFlow(
   ctx: ActionCtx,
   args: ObjectType<typeof runArtistImportArgs>,
 ): Promise<{ status: "completed" | "failed" }> {
-  await ctx.runMutation(internal.imports.mutations.markStarted, {
-    requestId: args.requestId,
-  });
-  try {
-    let externalId = args.providerId;
-    let searchAdapter: MusicProvider | undefined;
-    if (args.targetMode === "name") {
-      searchAdapter = await adapterFor(ctx, args.provider);
-      const hits = await searchAdapter.search(args.name, "artist");
-      const first = hits[0];
-      if (first === undefined) {
-        throw new Error(`no artist found for "${args.name}"`);
-      }
-      externalId = first.data.externalId;
-    }
-    if (externalId === "") {
-      throw new Error("import by providerId requires a providerId");
-    }
-    const adapter = searchAdapter ?? (await adapterFor(ctx, args.provider));
-    const result = await adapter.getArtist(externalId);
-    await heartbeat(ctx, args.requestId);
-    const artistId = await ctx.runMutation(
-      api.catalog.mutations.upsertArtist,
-      {
-        provider: args.provider,
-        externalId: result.externalId,
-        value: result.value,
-      },
-    );
-    let trackCount = 0;
-    let tracksError: string | undefined;
-    // `tracks` is the typed depth; `withTracks: true` stays a back-compat alias
-    // for `top`. none = artist only, top = top tracks, all = via albums.
-    const tracksMode =
-      args.tracks ?? (args.withTracks === true ? "top" : "none");
-    if (tracksMode !== "none") {
-      // Partial-failure tolerance: a failed tracks sub-step (e.g. a provider
-      // 403 on top-tracks, or a facts-only provider rejecting albums) must NOT
-      // fail the whole artist import — the artist is already promoted; record
-      // the error (not silently swallow it) and complete partial.
-      try {
-        const fetched =
-          tracksMode === "all"
-            ? (await adapter.getArtistAlbums(externalId)).albums.flatMap(
-                (album) => album.tracks,
-              )
-            : await adapter.getArtistTopTracks(externalId);
-        await heartbeat(ctx, args.requestId);
-        // Album tracks carry no ISRC on some providers (Spotify), so they are
-        // looked up like album and playlist tracks before they can be stored.
-        // If that lookup fails, the tracks that have an ISRC are still stored
-        // and the import is reported as tracks partial.
-        const trackIds = await promoteTracks(
-          ctx,
-          args.provider,
-          adapter,
-          fetched,
-          artistId,
-          (err) => {
-            tracksError = String(err);
-          },
-        );
-        trackCount = trackIds.length;
-      } catch (err) {
-        tracksError = String(err);
-      }
-    }
-    await ctx.runMutation(internal.imports.mutations.markCompleted, {
-      requestId: args.requestId,
-      resolvedArtistId: artistId,
-      resultSummary: `imported artist ${result.value.name} (+${trackCount} tracks${
-        tracksError !== undefined ? `, tracks partial: ${tracksError}` : ""
-      })`,
-    });
-    return { status: "completed" };
-  } catch (err) {
-    await ctx.runMutation(internal.imports.mutations.markFailed, {
-      requestId: args.requestId,
-      status: "failed",
-      errorSummary: String(err),
-    });
-    return { status: "failed" };
-  }
+  return await runRequest(ctx, args.requestId, () => traverseArtist(ctx, args));
 }
 
 export const runArtistImport = internalAction({
   args: runArtistImportArgs,
-  returns: v.object({ status: importStatus }),
   handler: runArtistImportFlow,
+  returns: v.object({ status: importStatus }),
 });
 
 /**
@@ -236,51 +351,46 @@ export const runArtistImport = internalAction({
  * request id + terminal status.
  */
 const importArtistArgs = {
-  provider,
-  targetMode: artistTargetMode,
-  name: v.optional(v.string()),
-  providerId: v.optional(v.string()),
-  withTracks: v.optional(v.boolean()),
-  tracks: v.optional(artistTracksMode),
   mode: v.optional(importMode),
+  name: v.optional(v.string()),
   priority: v.optional(importPriority),
+  provider,
+  providerId: v.optional(v.string()),
+  targetMode: artistTargetMode,
+  tracks: v.optional(artistTracksMode),
+  withTracks: v.optional(v.boolean()),
 };
 
 export async function importArtistFlow(
   ctx: ActionCtx,
   args: ObjectType<typeof importArtistArgs>,
 ): Promise<ImportOutcome> {
+  // The validator leaves out the optional args a caller did not pass.
+  const { mode, ...given } = args;
   return runOrDedupe(
     ctx,
     {
+      ...given,
       entityType: "artist",
-      requestType: args.mode ?? "import",
-      targetMode: args.targetMode,
       providerScope: args.provider,
-      provider: args.provider,
-      providerId: args.providerId,
-      name: args.name,
-      withTracks: args.withTracks,
-      tracks: args.tracks,
-      priority: args.priority,
+      requestType: mode ?? "import",
     },
     (requestId) =>
       runArtistImportFlow(ctx, {
-        requestId,
-        provider: args.provider,
-        targetMode: args.targetMode,
         name: args.name ?? "",
+        provider: args.provider,
         providerId: args.providerId ?? "",
-        withTracks: args.withTracks,
-        tracks: args.tracks,
+        requestId,
+        targetMode: args.targetMode,
+        ...definedProps({ tracks: args.tracks, withTracks: args.withTracks }),
       }),
   );
 }
 
 export const importArtist = action({
   args: importArtistArgs,
-  returns: v.object({ requestId: v.string(), status: importStatus }),
   handler: importArtistFlow,
+  returns: v.object({ requestId: v.string(), status: importStatus }),
 });
 
 /**
@@ -289,64 +399,53 @@ export const importArtist = action({
  * status.
  */
 const runTrackImportArgs = {
-  requestId: v.id("importRequests"),
   provider,
   providerId: v.string(),
+  requestId: v.id("importRequests"),
   withAlbum: v.optional(v.boolean()),
 };
+
+async function traverseTrack(
+  ctx: ActionCtx,
+  args: ObjectType<typeof runTrackImportArgs>,
+): Promise<CompletedFields> {
+  const adapter = await adapterForId(ctx, args, "track");
+  const result = await adapter.getTrack(args.providerId);
+  await heartbeat(ctx, args.requestId);
+  const trackId = await ctx.runMutation(api.catalog.mutations.upsertTrack, {
+    artistIds: await upsertCreditedArtists(
+      ctx,
+      args.provider,
+      result.value.artists,
+    ),
+    externalId: result.externalId,
+    provider: args.provider,
+    value: result.value,
+  });
+  // Optionally pull the track's album too (its own nested import request).
+  if (args.withAlbum === true && result.value.albumId !== undefined) {
+    await importAlbumFlow(ctx, {
+      provider: args.provider,
+      providerId: result.value.albumId,
+    });
+  }
+  return {
+    resolvedTrackId: trackId,
+    resultSummary: `imported track ${result.value.title}`,
+  };
+}
 
 async function runTrackImportFlow(
   ctx: ActionCtx,
   args: ObjectType<typeof runTrackImportArgs>,
 ): Promise<{ status: "completed" | "failed" }> {
-  await ctx.runMutation(internal.imports.mutations.markStarted, {
-    requestId: args.requestId,
-  });
-  try {
-    if (args.providerId === "") {
-      throw new Error("track import requires a providerId");
-    }
-    const adapter = await adapterFor(ctx, args.provider);
-    const result = await adapter.getTrack(args.providerId);
-    await heartbeat(ctx, args.requestId);
-    const artistIds = await upsertCreditedArtists(
-      ctx,
-      args.provider,
-      result.value.artists,
-    );
-    const trackId = await ctx.runMutation(api.catalog.mutations.upsertTrack, {
-      provider: args.provider,
-      externalId: result.externalId,
-      value: result.value,
-      artistIds,
-    });
-    // Optionally pull the track's album too (its own nested import request).
-    if (args.withAlbum === true && result.value.albumId !== undefined) {
-      await importAlbumFlow(ctx, {
-        provider: args.provider,
-        providerId: result.value.albumId,
-      });
-    }
-    await ctx.runMutation(internal.imports.mutations.markCompleted, {
-      requestId: args.requestId,
-      resolvedTrackId: trackId,
-      resultSummary: `imported track ${result.value.title}`,
-    });
-    return { status: "completed" };
-  } catch (err) {
-    await ctx.runMutation(internal.imports.mutations.markFailed, {
-      requestId: args.requestId,
-      status: "failed",
-      errorSummary: String(err),
-    });
-    return { status: "failed" };
-  }
+  return await runRequest(ctx, args.requestId, () => traverseTrack(ctx, args));
 }
 
 export const runTrackImport = internalAction({
   args: runTrackImportArgs,
-  returns: v.object({ status: importStatus }),
   handler: runTrackImportFlow,
+  returns: v.object({ status: importStatus }),
 });
 
 /**
@@ -354,11 +453,11 @@ export const runTrackImport = internalAction({
  * catalog. Returns the request id + terminal status.
  */
 const importTrackArgs = {
+  mode: v.optional(importMode),
+  priority: v.optional(importPriority),
   provider,
   providerId: v.string(),
   withAlbum: v.optional(v.boolean()),
-  mode: v.optional(importMode),
-  priority: v.optional(importPriority),
 };
 
 export async function importTrackFlow(
@@ -369,28 +468,27 @@ export async function importTrackFlow(
     ctx,
     {
       entityType: "track",
-      requestType: args.mode ?? "import",
-      targetMode: "providerId",
-      providerScope: args.provider,
       provider: args.provider,
       providerId: args.providerId,
-      withAlbum: args.withAlbum,
-      priority: args.priority,
+      providerScope: args.provider,
+      requestType: args.mode ?? "import",
+      targetMode: "providerId",
+      ...definedProps({ priority: args.priority, withAlbum: args.withAlbum }),
     },
     (requestId) =>
       runTrackImportFlow(ctx, {
-        requestId,
         provider: args.provider,
         providerId: args.providerId,
-        withAlbum: args.withAlbum,
+        requestId,
+        ...definedProps({ withAlbum: args.withAlbum }),
       }),
   );
 }
 
 export const importTrack = action({
   args: importTrackArgs,
-  returns: v.object({ requestId: v.string(), status: importStatus }),
   handler: importTrackFlow,
+  returns: v.object({ requestId: v.string(), status: importStatus }),
 });
 
 /**
@@ -400,72 +498,67 @@ export const importTrack = action({
  * (they can't be unified).
  */
 const runPlaylistImportArgs = {
-  requestId: v.id("importRequests"),
+  limit: v.optional(v.number()),
   provider,
   providerId: v.string(),
-  limit: v.optional(v.number()),
+  requestId: v.id("importRequests"),
 };
+
+/** Store an imported playlist with the ids of the tracks that were stored. */
+async function storePlaylist(
+  ctx: ActionCtx,
+  args: ObjectType<typeof runPlaylistImportArgs>,
+  imported: { playlist: ProviderPlaylist; trackIds: Id<"tracks">[] },
+): Promise<Id<"playlists">> {
+  const { playlist, trackIds } = imported;
+  return await ctx.runMutation(api.catalog.mutations.upsertPlaylist, {
+    provider: args.provider,
+    providerId: playlist.externalId,
+    title: playlist.value.title,
+    ...definedProps({
+      coverUrl: playlist.value.coverUrl,
+      description: playlist.value.description,
+      owner: playlist.value.owner,
+      url: playlist.value.url,
+    }),
+    membershipComplete: args.limit === undefined && playlist.isPartial !== true,
+    trackIds,
+  });
+}
+
+async function traversePlaylist(
+  ctx: ActionCtx,
+  args: ObjectType<typeof runPlaylistImportArgs>,
+): Promise<CompletedFields> {
+  const adapter = await adapterForId(ctx, args, "playlist");
+  const playlist = await adapter.getPlaylist(args.providerId);
+  await heartbeat(ctx, args.requestId);
+  // `limit` caps the number of playlist tracks to import.
+  const trackIds = await promoteTracks(
+    ctx,
+    { adapter, provider: args.provider },
+    firstTracks(playlist.tracks, args.limit),
+  );
+  await heartbeat(ctx, args.requestId);
+  return {
+    resolvedPlaylistId: await storePlaylist(ctx, args, { playlist, trackIds }),
+    resultSummary: `imported playlist ${playlist.value.title} (${trackIds.length} tracks)`,
+  };
+}
 
 async function runPlaylistImportFlow(
   ctx: ActionCtx,
   args: ObjectType<typeof runPlaylistImportArgs>,
 ): Promise<{ status: "completed" | "failed" }> {
-  await ctx.runMutation(internal.imports.mutations.markStarted, {
-    requestId: args.requestId,
-  });
-  try {
-    if (args.providerId === "") {
-      throw new Error("playlist import requires a providerId");
-    }
-    const adapter = await adapterFor(ctx, args.provider);
-    const playlist = await adapter.getPlaylist(args.providerId);
-    await heartbeat(ctx, args.requestId);
-    // Optional cap on how many of the playlist's tracks to import.
-    const tracks =
-      args.limit === undefined
-        ? playlist.tracks
-        : playlist.tracks.slice(0, args.limit);
-    const trackIds = await promoteTracks(
-      ctx,
-      args.provider,
-      adapter,
-      tracks,
-    );
-    await heartbeat(ctx, args.requestId);
-    const playlistId = await ctx.runMutation(
-      api.catalog.mutations.upsertPlaylist,
-      {
-        provider: args.provider,
-        providerId: playlist.externalId,
-        title: playlist.value.title,
-        description: playlist.value.description,
-        coverUrl: playlist.value.coverUrl,
-        url: playlist.value.url,
-        owner: playlist.value.owner,
-        trackIds,
-        membershipComplete: args.limit === undefined && playlist.isPartial !== true,
-      },
-    );
-    await ctx.runMutation(internal.imports.mutations.markCompleted, {
-      requestId: args.requestId,
-      resolvedPlaylistId: playlistId,
-      resultSummary: `imported playlist ${playlist.value.title} (${trackIds.length} tracks)`,
-    });
-    return { status: "completed" };
-  } catch (err) {
-    await ctx.runMutation(internal.imports.mutations.markFailed, {
-      requestId: args.requestId,
-      status: "failed",
-      errorSummary: String(err),
-    });
-    return { status: "failed" };
-  }
+  return await runRequest(ctx, args.requestId, () =>
+    traversePlaylist(ctx, args),
+  );
 }
 
 export const runPlaylistImport = internalAction({
   args: runPlaylistImportArgs,
-  returns: v.object({ status: importStatus }),
   handler: runPlaylistImportFlow,
+  returns: v.object({ status: importStatus }),
 });
 
 /**
@@ -473,11 +566,11 @@ export const runPlaylistImport = internalAction({
  * Returns the request id + terminal status.
  */
 const importPlaylistArgs = {
-  provider,
-  providerId: v.string(),
   limit: v.optional(v.number()),
   mode: v.optional(importMode),
   priority: v.optional(importPriority),
+  provider,
+  providerId: v.string(),
 };
 
 export async function importPlaylistFlow(
@@ -489,27 +582,27 @@ export async function importPlaylistFlow(
     ctx,
     {
       entityType: "playlist",
-      requestType: args.mode ?? "import",
-      targetMode: "providerId",
-      providerScope: args.provider,
       provider: args.provider,
       providerId: args.providerId,
-      priority: args.priority,
+      providerScope: args.provider,
+      requestType: args.mode ?? "import",
+      targetMode: "providerId",
+      ...definedProps({ priority: args.priority }),
     },
     (requestId) =>
       runPlaylistImportFlow(ctx, {
-        requestId,
         provider: args.provider,
         providerId: args.providerId,
-        limit: args.limit,
+        requestId,
+        ...definedProps({ limit: args.limit }),
       }),
   );
 }
 
 export const importPlaylist = action({
   args: importPlaylistArgs,
-  returns: v.object({ requestId: v.string(), status: importStatus }),
   handler: importPlaylistFlow,
+  returns: v.object({ requestId: v.string(), status: importStatus }),
 });
 
 /**
@@ -518,77 +611,69 @@ export const importPlaylist = action({
  * (or fail) the request. Returns the terminal status.
  */
 const runAlbumImportArgs = {
-  requestId: v.id("importRequests"),
+  limit: v.optional(v.number()),
   provider,
   providerId: v.string(),
-  limit: v.optional(v.number()),
+  requestId: v.id("importRequests"),
 };
+
+/** Store an imported album with its credited artists and stored tracks. */
+async function storeAlbum(
+  ctx: ActionCtx,
+  args: ObjectType<typeof runAlbumImportArgs>,
+  imported: { album: ProviderAlbum; trackIds: Id<"tracks">[] },
+): Promise<Id<"albums">> {
+  const { album, trackIds } = imported;
+  return await ctx.runMutation(api.catalog.mutations.upsertAlbum, {
+    artistIds: await upsertCreditedArtists(
+      ctx,
+      args.provider,
+      album.value.artists,
+    ),
+    provider: args.provider,
+    providerId: album.externalId,
+    title: album.value.title,
+    ...definedProps({
+      coverUrl: album.value.coverUrl,
+      releaseDate: album.value.releaseDate,
+      trackCount: album.value.trackCount,
+      url: album.value.url,
+    }),
+    membershipComplete: args.limit === undefined && album.isPartial !== true,
+    trackIds,
+  });
+}
+
+async function traverseAlbum(
+  ctx: ActionCtx,
+  args: ObjectType<typeof runAlbumImportArgs>,
+): Promise<CompletedFields> {
+  const adapter = await adapterForId(ctx, args, "album");
+  const album = await adapter.getAlbum(args.providerId);
+  await heartbeat(ctx, args.requestId);
+  const trackIds = await promoteTracks(
+    ctx,
+    { adapter, provider: args.provider },
+    firstTracks(album.tracks, args.limit),
+  );
+  await heartbeat(ctx, args.requestId);
+  return {
+    resolvedAlbumId: await storeAlbum(ctx, args, { album, trackIds }),
+    resultSummary: `imported album ${album.value.title} (${trackIds.length} tracks)`,
+  };
+}
 
 async function runAlbumImportFlow(
   ctx: ActionCtx,
   args: ObjectType<typeof runAlbumImportArgs>,
 ): Promise<{ status: "completed" | "failed" }> {
-  await ctx.runMutation(internal.imports.mutations.markStarted, {
-    requestId: args.requestId,
-  });
-  try {
-    if (args.providerId === "") {
-      throw new Error("album import requires a providerId");
-    }
-    const adapter = await adapterFor(ctx, args.provider);
-    const album = await adapter.getAlbum(args.providerId);
-    await heartbeat(ctx, args.requestId);
-    const tracks =
-      args.limit === undefined
-        ? album.tracks
-        : album.tracks.slice(0, args.limit);
-    const trackIds = await promoteTracks(
-      ctx,
-      args.provider,
-      adapter,
-      tracks,
-    );
-    await heartbeat(ctx, args.requestId);
-    const albumArtistIds = await upsertCreditedArtists(
-      ctx,
-      args.provider,
-      album.value.artists,
-    );
-    const albumId = await ctx.runMutation(
-      api.catalog.mutations.upsertAlbum,
-      {
-        provider: args.provider,
-        providerId: album.externalId,
-        title: album.value.title,
-        artistIds: albumArtistIds,
-        releaseDate: album.value.releaseDate,
-        coverUrl: album.value.coverUrl,
-        url: album.value.url,
-        trackCount: album.value.trackCount,
-        trackIds,
-        membershipComplete: args.limit === undefined && album.isPartial !== true,
-      },
-    );
-    await ctx.runMutation(internal.imports.mutations.markCompleted, {
-      requestId: args.requestId,
-      resolvedAlbumId: albumId,
-      resultSummary: `imported album ${album.value.title} (${trackIds.length} tracks)`,
-    });
-    return { status: "completed" };
-  } catch (err) {
-    await ctx.runMutation(internal.imports.mutations.markFailed, {
-      requestId: args.requestId,
-      status: "failed",
-      errorSummary: String(err),
-    });
-    return { status: "failed" };
-  }
+  return await runRequest(ctx, args.requestId, () => traverseAlbum(ctx, args));
 }
 
 export const runAlbumImport = internalAction({
   args: runAlbumImportArgs,
-  returns: v.object({ status: importStatus }),
   handler: runAlbumImportFlow,
+  returns: v.object({ status: importStatus }),
 });
 
 /**
@@ -596,11 +681,11 @@ export const runAlbumImport = internalAction({
  * album row. Returns the request id + terminal status.
  */
 const importAlbumArgs = {
-  provider,
-  providerId: v.string(),
   limit: v.optional(v.number()),
   mode: v.optional(importMode),
   priority: v.optional(importPriority),
+  provider,
+  providerId: v.string(),
 };
 
 export async function importAlbumFlow(
@@ -612,25 +697,25 @@ export async function importAlbumFlow(
     ctx,
     {
       entityType: "album",
-      requestType: args.mode ?? "import",
-      targetMode: "providerId",
-      providerScope: args.provider,
       provider: args.provider,
       providerId: args.providerId,
-      priority: args.priority,
+      providerScope: args.provider,
+      requestType: args.mode ?? "import",
+      targetMode: "providerId",
+      ...definedProps({ priority: args.priority }),
     },
     (requestId) =>
       runAlbumImportFlow(ctx, {
-        requestId,
         provider: args.provider,
         providerId: args.providerId,
-        limit: args.limit,
+        requestId,
+        ...definedProps({ limit: args.limit }),
       }),
   );
 }
 
 export const importAlbum = action({
   args: importAlbumArgs,
-  returns: v.object({ requestId: v.string(), status: importStatus }),
   handler: importAlbumFlow,
+  returns: v.object({ requestId: v.string(), status: importStatus }),
 });

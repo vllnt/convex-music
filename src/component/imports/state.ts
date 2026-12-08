@@ -1,12 +1,12 @@
 /** The lifecycle states of an import request. */
 export const IMPORT_STATUS = {
-  queued: "queued",
+  canceled: "canceled",
   claimed: "claimed",
-  running: "running",
-  retryWaiting: "retry_waiting",
   completed: "completed",
   failed: "failed",
-  canceled: "canceled",
+  queued: "queued",
+  retryWaiting: "retry_waiting",
+  running: "running",
   stale: "stale",
 } as const;
 
@@ -23,13 +23,14 @@ export const ACTIVE_STATUSES: readonly ImportStatus[] = [
 
 /** Allowed transitions out of each status. */
 const TRANSITIONS: Record<ImportStatus, readonly ImportStatus[]> = {
-  queued: ["claimed", "canceled"],
+  canceled: [],
   claimed: ["running", "canceled", "failed"],
-  running: ["completed", "retry_waiting", "failed", "stale", "canceled"],
-  retry_waiting: ["claimed", "canceled", "failed", "stale"],
   completed: [],
   failed: ["queued"],
-  canceled: [],
+  queued: ["claimed", "canceled"],
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- stored status value
+  retry_waiting: ["claimed", "canceled", "failed", "stale"],
+  running: ["completed", "retry_waiting", "failed", "stale", "canceled"],
   stale: ["queued"],
 };
 

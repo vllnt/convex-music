@@ -1,57 +1,60 @@
 import { describe, expect, it } from "vitest";
-import type {
-  NormalizedArtist,
-  NormalizedTrack,
-} from "../../client/types.js";
+
+import type { NormalizedArtist, NormalizedTrack } from "../../client/types.js";
+
 import {
   type ArtistMergeState,
-  type TrackMergeState,
   mergeArtist,
   mergeTrack,
+  type TrackMergeState,
 } from "./merge.js";
 
 const artist = (over: Partial<NormalizedArtist> = {}): NormalizedArtist => ({
-  name: "Daft Punk",
   genres: [],
+  name: "Daft Punk",
   ...over,
 });
 
 const track = (over: Partial<NormalizedTrack> = {}): NormalizedTrack => ({
-  title: "One More Time",
   artists: [],
   genres: [],
+  title: "One More Time",
   ...over,
 });
 
 describe("mergeArtist", () => {
   it("creates fresh state from one provider", () => {
-    const merged = mergeArtist(null, "spotify", "a1", {
-      name: "Daft Punk",
-      genres: ["house"],
-      popularity: 80,
-      imageUrl: "https://img",
-      url: "https://sp",
-      country: "FR",
-      gender: "male",
-      debutYear: 1993,
-      members: "group",
-    });
+    const merged = mergeArtist(
+      null,
+      { provider: "spotify", providerId: "a1" },
+      {
+        country: "FR",
+        debutYear: 1993,
+        gender: "male",
+        genres: ["house"],
+        imageUrl: "https://img",
+        members: "group",
+        name: "Daft Punk",
+        popularity: 80,
+        url: "https://sp",
+      },
+    );
     expect(merged).toEqual<ArtistMergeState>({
-      genres: ["house"],
-      popularity: 80,
-      imageUrl: "https://img",
       country: "FR",
-      gender: "male",
       debutYear: 1993,
+      gender: "male",
+      genres: ["house"],
+      imageUrl: "https://img",
       members: "group",
+      popularity: 80,
       providers: [
         {
+          genres: ["house"],
+          imageUrl: "https://img",
+          popularity: 80,
           provider: "spotify",
           providerId: "a1",
-          imageUrl: "https://img",
           url: "https://sp",
-          popularity: 80,
-          genres: ["house"],
         },
       ],
     });
@@ -59,17 +62,20 @@ describe("mergeArtist", () => {
 
   it("unions genres, takes max popularity, appends a new provider", () => {
     const existing: ArtistMergeState = {
-      genres: ["house"],
-      popularity: 70,
-      imageUrl: "https://sp-img",
       country: "FR",
-      providers: [{ provider: "spotify", providerId: "a1", popularity: 70 }],
+      genres: ["house"],
+      imageUrl: "https://sp-img",
+      popularity: 70,
+      providers: [{ popularity: 70, provider: "spotify", providerId: "a1" }],
     };
     const merged = mergeArtist(
       existing,
-      "apple",
-      "a9",
-      artist({ genres: ["electronic"], popularity: 90, imageUrl: "https://ap-img" }),
+      { provider: "apple", providerId: "a9" },
+      artist({
+        genres: ["electronic"],
+        imageUrl: "https://ap-img",
+        popularity: 90,
+      }),
     );
     expect(merged.genres).toEqual(["house", "electronic"]);
     expect(merged.popularity).toBe(90);
@@ -81,33 +87,41 @@ describe("mergeArtist", () => {
   it("replaces the same provider's entry rather than duplicating", () => {
     const existing: ArtistMergeState = {
       genres: [],
-      providers: [{ provider: "spotify", providerId: "old", popularity: 50 }],
+      providers: [{ popularity: 50, provider: "spotify", providerId: "old" }],
     };
-    const merged = mergeArtist(existing, "spotify", "new", artist({ popularity: 60 }));
+    const merged = mergeArtist(
+      existing,
+      { provider: "spotify", providerId: "new" },
+      artist({ popularity: 60 }),
+    );
     expect(merged.providers).toEqual([
       {
+        genres: [],
+        imageUrl: undefined,
+        popularity: 60,
         provider: "spotify",
         providerId: "new",
-        imageUrl: undefined,
         url: undefined,
-        popularity: 60,
-        genres: [],
       },
     ]);
   });
 
   it("keeps existing facts when the incoming provider omits them", () => {
     const existing: ArtistMergeState = {
-      genres: [],
-      popularity: 65,
-      imageUrl: "https://keep",
       country: "FR",
-      gender: "male",
       debutYear: 1993,
+      gender: "male",
+      genres: [],
+      imageUrl: "https://keep",
       members: "group",
+      popularity: 65,
       providers: [{ provider: "spotify", providerId: "a1" }],
     };
-    const merged = mergeArtist(existing, "apple", "a2", artist());
+    const merged = mergeArtist(
+      existing,
+      { provider: "apple", providerId: "a2" },
+      artist(),
+    );
     expect(merged.popularity).toBe(65); // incoming undefined -> base
     expect(merged.imageUrl).toBe("https://keep");
     expect(merged.country).toBe("FR");
@@ -119,26 +133,30 @@ describe("mergeArtist", () => {
 
 describe("mergeTrack", () => {
   it("creates fresh state from one provider", () => {
-    const merged = mergeTrack(null, "spotify", "t1", {
-      title: "One More Time",
-      artists: [],
-      genres: ["house"],
-      popularity: 85,
-      previewUrl: "https://prev",
-      coverUrl: "https://cov",
-      url: "https://sp",
-      durationMs: 320_000,
-    });
+    const merged = mergeTrack(
+      null,
+      { provider: "spotify", providerId: "t1" },
+      {
+        artists: [],
+        coverUrl: "https://cov",
+        durationMs: 320_000,
+        genres: ["house"],
+        popularity: 85,
+        previewUrl: "https://prev",
+        title: "One More Time",
+        url: "https://sp",
+      },
+    );
     expect(merged).toEqual<TrackMergeState>({
+      durationMs: 320_000,
       genres: ["house"],
       popularity: 85,
-      durationMs: 320_000,
       providers: [
         {
+          coverUrl: "https://cov",
+          previewUrl: "https://prev",
           provider: "spotify",
           providerId: "t1",
-          previewUrl: "https://prev",
-          coverUrl: "https://cov",
           url: "https://sp",
         },
       ],
@@ -147,12 +165,16 @@ describe("mergeTrack", () => {
 
   it("appends a second provider + keeps the longer duration", () => {
     const existing: TrackMergeState = {
+      durationMs: 320_000,
       genres: ["house"],
       popularity: 80,
-      durationMs: 320_000,
       providers: [{ provider: "spotify", providerId: "t1" }],
     };
-    const merged = mergeTrack(existing, "apple", "t9", track({ durationMs: 100 }));
+    const merged = mergeTrack(
+      existing,
+      { provider: "apple", providerId: "t9" },
+      track({ durationMs: 100 }),
+    );
     expect(merged.durationMs).toBe(320_000); // max(320000, 100)
     expect(merged.genres).toEqual(["house"]);
     expect(merged.popularity).toBe(80);
@@ -164,21 +186,24 @@ describe("mergeTrack", () => {
       genres: [],
       providers: [{ provider: "spotify", providerId: "t1" }],
     };
-    const merged = mergeTrack(existing, "apple", "t2", track({ durationMs: 200 }));
+    const merged = mergeTrack(
+      existing,
+      { provider: "apple", providerId: "t2" },
+      track({ durationMs: 200 }),
+    );
     expect(merged.durationMs).toBe(200);
   });
 
   it("unions genres + takes max popularity across providers", () => {
     const existing: TrackMergeState = {
+      durationMs: 320_000,
       genres: ["house"],
       popularity: 70,
-      durationMs: 320_000,
       providers: [{ provider: "spotify", providerId: "t1" }],
     };
     const merged = mergeTrack(
       existing,
-      "apple",
-      "t9",
+      { provider: "apple", providerId: "t9" },
       track({ genres: ["electronic"], popularity: 90 }),
     );
     expect(merged.genres).toEqual(["house", "electronic"]);

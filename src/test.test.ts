@@ -1,13 +1,26 @@
-import type { TestConvex } from "convex-test";
-import { defineSchema, defineTable } from "convex/server";
+import {
+  defineSchema,
+  defineTable,
+  type GenericSchema,
+  type SchemaDefinition,
+} from "convex/server";
 import { v } from "convex/values";
+import type { TestConvex } from "convex-test";
 import { expectTypeOf, test } from "vitest";
+
 import type { register } from "./test.js";
 
 // Compile-time checks, run by `pnpm typecheck:ci`: a host app passes its own
 // `convexTest(hostSchema, modules)` instance to `register`. The runtime
 // counterpart is `example/convex/register.test.ts`.
 type RegisterTarget = Parameters<typeof register>[0];
+
+/** Type matchers for the `convexTest` instance a host builds from `_schema`. */
+function hostTestOf<TSchema extends SchemaDefinition<GenericSchema, boolean>>(
+  _schema: TSchema,
+) {
+  return expectTypeOf<TestConvex<TSchema>>();
+}
 
 const indexedSchema = defineSchema({
   notes: defineTable({ body: v.string() }).index("by_body", ["body"]),
@@ -34,20 +47,16 @@ const multiTableSchema = defineSchema({
 });
 
 test("register accepts a host schema with its own indexed table", () => {
-  expectTypeOf<TestConvex<typeof indexedSchema>>().toExtend<RegisterTarget>();
+  hostTestOf(indexedSchema).toExtend<RegisterTarget>();
 });
 
 test("register accepts host schemas with and without schema validation", () => {
-  expectTypeOf<TestConvex<typeof validatedSchema>>().toExtend<RegisterTarget>();
-  expectTypeOf<
-    TestConvex<typeof unvalidatedSchema>
-  >().toExtend<RegisterTarget>();
+  hostTestOf(validatedSchema).toExtend<RegisterTarget>();
+  hostTestOf(unvalidatedSchema).toExtend<RegisterTarget>();
 });
 
 test("register accepts a host schema with several tables and indexes", () => {
-  expectTypeOf<
-    TestConvex<typeof multiTableSchema>
-  >().toExtend<RegisterTarget>();
+  hostTestOf(multiTableSchema).toExtend<RegisterTarget>();
 });
 
 test("register takes an optional mount name", () => {

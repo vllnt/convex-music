@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+
 import {
   albumFields,
   artistFields,
@@ -31,6 +32,21 @@ import {
  * editorial, referencing catalog rows by id / ISRC.
  */
 export default defineSchema({
+  albums: defineTable(albumFields)
+    .index("by_provider", ["provider", "providerId"])
+    .index("by_sync", ["syncStatus", "nextSyncAt"]),
+
+  artistProviders: defineTable(artistProviderLinkFields)
+    .index("by_provider_id", ["provider", "providerId"])
+    .index("by_artist", ["artistId"]),
+
+  artists: defineTable(artistFields)
+    .index("by_name_key", ["nameKey"])
+    .index("by_sync", ["syncStatus", "nextSyncAt"])
+    .index("by_next_sync", ["nextSyncAt"])
+    .index("by_repair", ["repairStatus"])
+    .searchIndex("search_name", { searchField: "name" }),
+
   cacheEntries: defineTable({
     ...cacheEntryFields,
     countedInStats: v.optional(v.boolean()),
@@ -42,39 +58,14 @@ export default defineSchema({
 
   cacheStats: defineTable(cacheStatsFields).index("by_key", ["key"]),
 
-  artists: defineTable(artistFields)
-    .index("by_name_key", ["nameKey"])
-    .index("by_sync", ["syncStatus", "nextSyncAt"])
-    .index("by_next_sync", ["nextSyncAt"])
-    .index("by_repair", ["repairStatus"])
-    .searchIndex("search_name", { searchField: "name" }),
-
-  tracks: defineTable(trackFields)
-    .index("by_isrc", ["isrc"])
-    .index("by_sync", ["syncStatus", "nextSyncAt"])
-    .index("by_next_sync", ["nextSyncAt"])
-    .index("by_repair", ["repairStatus"])
-    .searchIndex("search_title", { searchField: "title" }),
+  importRequests: defineTable(importRequestFields)
+    .index("by_status", ["status", "requestedAt"])
+    .index("by_status_updated", ["status", "updatedAt"])
+    .index("by_dedupe_status", ["dedupeKey", "status"]),
 
   playlists: defineTable(playlistFields)
     .index("by_provider", ["provider", "providerId"])
     .index("by_sync", ["syncStatus", "nextSyncAt"]),
-
-  albums: defineTable(albumFields)
-    .index("by_provider", ["provider", "providerId"])
-    .index("by_sync", ["syncStatus", "nextSyncAt"]),
-
-  artistProviders: defineTable(artistProviderLinkFields)
-    .index("by_provider_id", ["provider", "providerId"])
-    .index("by_artist", ["artistId"]),
-
-  trackProviders: defineTable(trackProviderLinkFields)
-    .index("by_provider_id", ["provider", "providerId"])
-    .index("by_track", ["trackId"]),
-
-  trackClaims: defineTable(trackClaimFields)
-    .index("by_isrc", ["isrc"])
-    .index("by_lease", ["leaseUntil"]),
 
   providerConfig: defineTable(providerConfigFields).index("by_provider", [
     "provider",
@@ -82,15 +73,25 @@ export default defineSchema({
 
   settings: defineTable(settingsFields),
 
-  importRequests: defineTable(importRequestFields)
-    .index("by_status", ["status", "requestedAt"])
-    .index("by_status_updated", ["status", "updatedAt"])
-    .index("by_dedupe_status", ["dedupeKey", "status"]),
-
   sources: defineTable(sourceFields)
     .index("by_enabled", ["enabled", "lastImportedAt"])
     // Recurring sources by cadence, then last import: the sweep reads only the
     // ones that can be due (an imported source without `cadenceMs` never is).
     .index("by_enabled_cadence", ["enabled", "cadenceMs", "lastImportedAt"])
     .index("by_kind", ["kind"]),
+
+  trackClaims: defineTable(trackClaimFields)
+    .index("by_isrc", ["isrc"])
+    .index("by_lease", ["leaseUntil"]),
+
+  trackProviders: defineTable(trackProviderLinkFields)
+    .index("by_provider_id", ["provider", "providerId"])
+    .index("by_track", ["trackId"]),
+
+  tracks: defineTable(trackFields)
+    .index("by_isrc", ["isrc"])
+    .index("by_sync", ["syncStatus", "nextSyncAt"])
+    .index("by_next_sync", ["nextSyncAt"])
+    .index("by_repair", ["repairStatus"])
+    .searchIndex("search_title", { searchField: "title" }),
 });
