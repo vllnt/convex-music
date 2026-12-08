@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import {
   mapAlbum,
   mapArtist,
@@ -16,8 +17,8 @@ import type {
 describe("mapArtistRef", () => {
   it("carries name + provider id", () => {
     expect(mapArtistRef({ id: "a1", name: "Daft Punk" })).toEqual({
-      name: "Daft Punk",
       externalId: "a1",
+      name: "Daft Punk",
     });
   });
 });
@@ -25,34 +26,35 @@ describe("mapArtistRef", () => {
 describe("mapArtist", () => {
   it("maps a full artist", () => {
     const raw: SpotifyArtist = {
-      id: "a1",
-      name: "Daft Punk",
-      genres: ["french house"],
-      popularity: 82,
-      images: [{ url: "https://img/1" }, { url: "https://img/2" }],
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
       external_urls: { spotify: "https://open.spotify.com/artist/a1" },
+      genres: ["french house"],
+      id: "a1",
+      images: [{ url: "https://img/1" }, { url: "https://img/2" }],
+      name: "Daft Punk",
+      popularity: 82,
     };
     expect(mapArtist(raw)).toEqual({
-      name: "Daft Punk",
       genres: ["french house"],
-      popularity: 82,
       imageUrl: "https://img/1",
+      name: "Daft Punk",
+      popularity: 82,
       url: "https://open.spotify.com/artist/a1",
     });
   });
 
   it("defaults genres + omits missing image/url", () => {
     expect(mapArtist({ id: "a2", name: "Unknown" })).toEqual({
-      name: "Unknown",
       genres: [],
-      popularity: undefined,
       imageUrl: undefined,
+      name: "Unknown",
+      popularity: undefined,
       url: undefined,
     });
   });
 
   it("treats an empty image array as no image", () => {
-    expect(mapArtist({ id: "a3", name: "NoArt", images: [] }).imageUrl).toBe(
+    expect(mapArtist({ id: "a3", images: [], name: "NoArt" }).imageUrl).toBe(
       undefined,
     );
   });
@@ -61,56 +63,66 @@ describe("mapArtist", () => {
 describe("mapTrack", () => {
   it("maps a full track with ISRC, preview, cover, url", () => {
     const raw: SpotifyTrack = {
+      album: {
+        id: "al1",
+        images: [{ url: "https://cov/1" }],
+        name: "Discovery",
+      },
+      artists: [{ id: "a1", name: "Daft Punk" }],
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+      duration_ms: 320_000,
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+      external_ids: { isrc: "GBDUW0000059" },
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+      external_urls: { spotify: "https://open.spotify.com/track/t1" },
       id: "t1",
       name: "One More Time",
       popularity: 88,
-      duration_ms: 320_000,
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
       preview_url: "https://preview/1",
-      external_urls: { spotify: "https://open.spotify.com/track/t1" },
-      external_ids: { isrc: "GBDUW0000059" },
-      artists: [{ id: "a1", name: "Daft Punk" }],
-      album: { id: "al1", name: "Discovery", images: [{ url: "https://cov/1" }] },
     };
     expect(mapTrack(raw)).toEqual({
-      title: "One More Time",
-      artists: [{ name: "Daft Punk", externalId: "a1" }],
-      isrc: "GBDUW0000059",
-      genres: [],
-      popularity: 88,
-      durationMs: 320_000,
-      previewUrl: "https://preview/1",
-      coverUrl: "https://cov/1",
-      url: "https://open.spotify.com/track/t1",
       albumId: "al1",
+      artists: [{ externalId: "a1", name: "Daft Punk" }],
+      coverUrl: "https://cov/1",
+      durationMs: 320_000,
+      genres: [],
+      isrc: "GBDUW0000059",
+      popularity: 88,
+      previewUrl: "https://preview/1",
+      title: "One More Time",
+      url: "https://open.spotify.com/track/t1",
     });
   });
 
   it("maps a reduced track (no isrc, null preview, no album)", () => {
     const raw: SpotifyTrack = {
+      artists: [{ id: "a1", name: "Daft Punk" }],
       id: "t2",
       name: "Reduced",
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
       preview_url: null,
-      artists: [{ id: "a1", name: "Daft Punk" }],
     };
     expect(mapTrack(raw)).toEqual({
-      title: "Reduced",
-      artists: [{ name: "Daft Punk", externalId: "a1" }],
-      isrc: undefined,
-      genres: [],
-      popularity: undefined,
-      durationMs: undefined,
-      previewUrl: undefined,
+      artists: [{ externalId: "a1", name: "Daft Punk" }],
       coverUrl: undefined,
+      durationMs: undefined,
+      genres: [],
+      isrc: undefined,
+      popularity: undefined,
+      previewUrl: undefined,
+      title: "Reduced",
       url: undefined,
     });
   });
 
   it("reads ISRC from external_ids when present but empty", () => {
     const raw: SpotifyTrack = {
+      artists: [{ id: "a1", name: "X" }],
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+      external_ids: {},
       id: "t3",
       name: "NoIsrcField",
-      external_ids: {},
-      artists: [{ id: "a1", name: "X" }],
     };
     expect(mapTrack(raw).isrc).toBe(undefined);
   });
@@ -119,32 +131,35 @@ describe("mapTrack", () => {
 describe("mapAlbum", () => {
   it("maps a full album", () => {
     const raw: SpotifyAlbum = {
-      id: "al1",
-      name: "Discovery",
-      images: [{ url: "https://cov/1" }],
-      release_date: "2001-03-12",
-      external_urls: { spotify: "https://open.spotify.com/album/al1" },
-      total_tracks: 14,
       artists: [{ id: "a1", name: "Daft Punk" }],
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+      external_urls: { spotify: "https://open.spotify.com/album/al1" },
+      id: "al1",
+      images: [{ url: "https://cov/1" }],
+      name: "Discovery",
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+      release_date: "2001-03-12",
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+      total_tracks: 14,
     };
     expect(mapAlbum(raw)).toEqual({
-      title: "Discovery",
-      artists: [{ name: "Daft Punk", externalId: "a1" }],
-      releaseDate: "2001-03-12",
+      artists: [{ externalId: "a1", name: "Daft Punk" }],
       coverUrl: "https://cov/1",
-      url: "https://open.spotify.com/album/al1",
+      releaseDate: "2001-03-12",
+      title: "Discovery",
       trackCount: 14,
+      url: "https://open.spotify.com/album/al1",
     });
   });
 
   it("defaults artists + omits missing fields", () => {
     expect(mapAlbum({ id: "al2", name: "Bare" })).toEqual({
-      title: "Bare",
       artists: [],
-      releaseDate: undefined,
       coverUrl: undefined,
-      url: undefined,
+      releaseDate: undefined,
+      title: "Bare",
       trackCount: undefined,
+      url: undefined,
     });
   });
 });
@@ -152,31 +167,31 @@ describe("mapAlbum", () => {
 describe("mapPlaylist", () => {
   it("maps full playlist metadata", () => {
     const raw: SpotifyPlaylistResponse = {
-      id: "p1",
-      name: "Top Hits",
       description: "the best",
-      images: [{ url: "https://cov/p1" }],
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
       external_urls: { spotify: "https://open.spotify.com/playlist/p1" },
+      id: "p1",
+      images: [{ url: "https://cov/p1" }],
+      name: "Top Hits",
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
       owner: { display_name: "Spotify" },
     };
     expect(mapPlaylist(raw)).toEqual({
-      title: "Top Hits",
-      description: "the best",
       coverUrl: "https://cov/p1",
-      url: "https://open.spotify.com/playlist/p1",
+      description: "the best",
       owner: "Spotify",
+      title: "Top Hits",
+      url: "https://open.spotify.com/playlist/p1",
     });
   });
 
   it("nulls a missing description + owner", () => {
-    expect(
-      mapPlaylist({ id: "p2", name: "Bare", description: null }),
-    ).toEqual({
-      title: "Bare",
-      description: undefined,
+    expect(mapPlaylist({ description: null, id: "p2", name: "Bare" })).toEqual({
       coverUrl: undefined,
-      url: undefined,
+      description: undefined,
       owner: undefined,
+      title: "Bare",
+      url: undefined,
     });
   });
 });

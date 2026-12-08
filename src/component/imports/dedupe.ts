@@ -1,27 +1,27 @@
 /** The request fields that define identity for dedup. */
-export interface DedupeKeyInput {
+export type DedupeKeyInput = {
+  entityId?: string;
   entityType: string;
-  requestType: string;
-  targetMode: string;
-  providerScope: string;
+  isrc?: string;
+  name?: string;
   provider?: string;
   providerId?: string;
-  entityId?: string;
-  name?: string;
-  isrc?: string;
-  url?: string;
-  /** `withTracks: true` is the legacy alias for the `top` artist depth. */
-  withTracks?: boolean;
+  providerScope: string;
+  requestType: string;
+  targetMode: string;
   /** Artist track-traversal depth (`none` | `top` | `all`) — overrides `withTracks`. */
   tracks?: string;
+  url?: string;
   /** Track import: also import the track's album. */
   withAlbum?: boolean;
-}
+  /** `withTracks: true` is the legacy alias for the `top` artist depth. */
+  withTracks?: boolean;
+};
 
 /**
  * The effective artist track-traversal depth: explicit `tracks`, else the legacy
  * `withTracks` alias (`top`/`none`). The key includes this so a deep import (`top`
- * /`all`) never collapses onto a shallow one and silently skips its tracks.
+ * /`all`) never collapses onto a shallow one, which would skip its tracks.
  */
 function effectiveDepth(input: DedupeKeyInput): string {
   return input.tracks ?? (input.withTracks === true ? "top" : "none");

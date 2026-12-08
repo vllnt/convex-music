@@ -17,8 +17,10 @@
  */
 import { useQuery } from "convex/react";
 import type { FunctionReference } from "convex/server";
+
 import type { CatalogArtist, CatalogTrack } from "../client/types.js";
 import type { Provider } from "../shared.js";
+import { definedProps } from "../shared.js";
 
 /** Single-source field policy: one provider, or the first available in order. */
 export type FieldSourcePolicy = { from: Provider } | { prefer: Provider[] };
@@ -43,15 +45,15 @@ export type TrackRef = FunctionReference<
 export type ProjectionRef = FunctionReference<
   "query",
   "public",
-  { provider: Provider; providerId: string; policy?: FieldSourcePolicy },
-  string | null
+  { policy?: FieldSourcePolicy; provider: Provider; providerId: string },
+  null | string
 >;
 
 /** The host's re-exported search query ref for a kind. */
 export type SearchRef<T> = FunctionReference<
   "query",
   "public",
-  { query: string; limit?: number },
+  { limit?: number; query: string },
   T[]
 >;
 
@@ -72,23 +74,25 @@ export function useTrack(
 }
 
 /** Reactively project an artist's image per a field-source policy. */
+// eslint-disable-next-line max-params -- published hook signature (package export ./react); an options object would change the public API
 export function useArtistImage(
   query: ProjectionRef,
   provider: Provider,
   providerId: string,
   policy?: FieldSourcePolicy,
-): string | null | undefined {
-  return useQuery(query, { provider, providerId, policy });
+): null | string | undefined {
+  return useQuery(query, { provider, providerId, ...definedProps({ policy }) });
 }
 
 /** Reactively project a track's preview URL per a field-source policy. */
+// eslint-disable-next-line max-params -- published hook signature (package export ./react); an options object would change the public API
 export function useTrackPreview(
   query: ProjectionRef,
   provider: Provider,
   providerId: string,
   policy?: FieldSourcePolicy,
-): string | null | undefined {
-  return useQuery(query, { provider, providerId, policy });
+): null | string | undefined {
+  return useQuery(query, { provider, providerId, ...definedProps({ policy }) });
 }
 
 /** Reactively search artists by name. */
@@ -97,7 +101,7 @@ export function useSearchArtists(
   search: string,
   limit?: number,
 ): CatalogArtist[] | undefined {
-  return useQuery(query, { query: search, limit });
+  return useQuery(query, { query: search, ...definedProps({ limit }) });
 }
 
 /** Reactively search tracks by title. */
@@ -106,7 +110,8 @@ export function useSearchTracks(
   search: string,
   limit?: number,
 ): CatalogTrack[] | undefined {
-  return useQuery(query, { query: search, limit });
+  return useQuery(query, { query: search, ...definedProps({ limit }) });
 }
 
-export type { CatalogArtist, CatalogTrack, Provider };
+export { type CatalogArtist, type CatalogTrack } from "../client/types.js";
+export { type Provider } from "../shared.js";

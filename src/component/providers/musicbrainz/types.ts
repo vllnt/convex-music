@@ -4,17 +4,17 @@
  * the consumed fields are modeled.
  */
 
-export interface MusicBrainzArtist {
+export type MusicBrainzArtist = {
+  country?: null | string;
+  gender?: null | string;
   id: string;
+  "life-span"?: { begin?: null | string };
   name: string;
-  country?: string | null;
-  gender?: string | null;
+  tags?: { count?: number; name: string }[];
   /** "Person" | "Group" | "Orchestra" | … */
-  type?: string | null;
-  "life-span"?: { begin?: string | null };
-  tags?: Array<{ name: string; count?: number }>;
-}
+  type?: null | string;
+};
 
-export interface MusicBrainzArtistSearchResponse {
+export type MusicBrainzArtistSearchResponse = {
   artists?: MusicBrainzArtist[];
-}
+};

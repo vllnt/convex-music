@@ -8,7 +8,11 @@
  * @module
  */
 
-import type * as example from "../example.js";
+import type * as actions from "../actions.js";
+import type * as music from "../music.js";
+import type * as mutations from "../mutations.js";
+import type * as queries from "../queries.js";
+import type * as validators from "../validators.js";
 
 import type {
   ApiFromModules,
@@ -17,7 +21,11 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
-  example: typeof example;
+  actions: typeof actions;
+  music: typeof music;
+  mutations: typeof mutations;
+  queries: typeof queries;
+  validators: typeof validators;
 }>;
 
 /**

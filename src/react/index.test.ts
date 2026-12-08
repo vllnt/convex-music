@@ -2,6 +2,9 @@
 import { renderHook } from "@testing-library/react";
 import { makeFunctionReference } from "convex/server";
 import { beforeEach, expect, test, vi } from "vitest";
+
+import type { CatalogArtist, CatalogTrack } from "../client/types.js";
+
 import {
   type ArtistRef,
   type ProjectionRef,
@@ -14,15 +17,18 @@ import {
   useTrack,
   useTrackPreview,
 } from "./index.js";
-import type { CatalogArtist, CatalogTrack } from "../client/types.js";
 
 const { useQuerySpy } = vi.hoisted(() => ({ useQuerySpy: vi.fn() }));
 vi.mock("convex/react", () => ({ useQuery: useQuerySpy }));
 
 const artistRef: ArtistRef = makeFunctionReference<"query">("music:getArtist");
 const trackRef: TrackRef = makeFunctionReference<"query">("music:getTrack");
-const imageRef: ProjectionRef = makeFunctionReference<"query">("music:getArtistImage");
-const previewRef: ProjectionRef = makeFunctionReference<"query">("music:getTrackPreview");
+const imageRef: ProjectionRef = makeFunctionReference<"query">(
+  "music:getArtistImage",
+);
+const previewRef: ProjectionRef = makeFunctionReference<"query">(
+  "music:getTrackPreview",
+);
 const searchArtistsRef: SearchRef<CatalogArtist> =
   makeFunctionReference<"query">("music:searchArtists");
 const searchTracksRef: SearchRef<CatalogTrack> =
@@ -47,32 +53,34 @@ test("useArtistImage / useTrackPreview forward provider + policy", () => {
     useArtistImage(imageRef, "spotify", "a1", { from: "apple" }),
   );
   expect(useQuerySpy).toHaveBeenCalledWith(imageRef, {
+    policy: { from: "apple" },
     provider: "spotify",
     providerId: "a1",
-    policy: { from: "apple" },
   });
   expect(result.current).toBe("https://img");
 
   renderHook(() => useTrackPreview(previewRef, "deezer", "t1"));
   expect(useQuerySpy).toHaveBeenCalledWith(previewRef, {
+    policy: undefined,
     provider: "deezer",
     providerId: "t1",
-    policy: undefined,
   });
 });
 
 test("useSearchArtists / useSearchTracks forward the query + limit", () => {
   useQuerySpy.mockReturnValue([{ name: "X" }]);
-  const { result } = renderHook(() => useSearchArtists(searchArtistsRef, "daft", 5));
+  const { result } = renderHook(() =>
+    useSearchArtists(searchArtistsRef, "daft", 5),
+  );
   expect(useQuerySpy).toHaveBeenCalledWith(searchArtistsRef, {
-    query: "daft",
     limit: 5,
+    query: "daft",
   });
   expect(result.current).toEqual([{ name: "X" }]);
 
   renderHook(() => useSearchTracks(searchTracksRef, "lucky"));
   expect(useQuerySpy).toHaveBeenCalledWith(searchTracksRef, {
-    query: "lucky",
     limit: undefined,
+    query: "lucky",
   });
 });

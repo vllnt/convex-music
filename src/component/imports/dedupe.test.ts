@@ -1,22 +1,23 @@
 import { describe, expect, it } from "vitest";
+
 import { buildDedupeKey } from "./dedupe.js";
 
 describe("buildDedupeKey", () => {
   it("joins all fields, normalizing name/isrc/url", () => {
     expect(
       buildDedupeKey({
+        entityId: "e1",
         entityType: "track",
-        requestType: "import",
-        targetMode: "isrc",
-        providerScope: "any",
+        isrc: " gbduw0000059 ",
+        name: "  Daft Punk  ",
         provider: "spotify",
         providerId: "t1",
-        entityId: "e1",
-        name: "  Daft Punk  ",
-        isrc: " gbduw0000059 ",
+        providerScope: "any",
+        requestType: "import",
+        targetMode: "isrc",
         url: " https://x ",
-        withTracks: true,
         withAlbum: true,
+        withTracks: true,
       }),
     ).toBe(
       "track|import|isrc|any|spotify|t1|e1|daft punk|GBDUW0000059|https://x|tracks:top|album:1",
@@ -27,9 +28,9 @@ describe("buildDedupeKey", () => {
     expect(
       buildDedupeKey({
         entityType: "artist",
+        providerScope: "spotify",
         requestType: "refresh",
         targetMode: "name",
-        providerScope: "spotify",
       }),
     ).toBe("artist|refresh|name|spotify|_|_|_|_|_|_|tracks:none|album:0");
   });
@@ -37,10 +38,10 @@ describe("buildDedupeKey", () => {
   it("differs by the effective track depth so a deep import never collapses into a shallow one", () => {
     const base = {
       entityType: "artist" as const,
+      name: "X",
+      providerScope: "any",
       requestType: "import",
       targetMode: "name",
-      providerScope: "any",
-      name: "X",
     };
     // explicit depth, the legacy withTracks alias, and the default must all differ
     const all = buildDedupeKey({ ...base, tracks: "all" });
@@ -54,10 +55,10 @@ describe("buildDedupeKey", () => {
   it("differs by withAlbum so a track+album import never collapses into a track-only one", () => {
     const base = {
       entityType: "track" as const,
+      providerId: "t1",
+      providerScope: "any",
       requestType: "import",
       targetMode: "providerId",
-      providerScope: "any",
-      providerId: "t1",
     };
     expect(buildDedupeKey({ ...base, withAlbum: true })).not.toBe(
       buildDedupeKey({ ...base, withAlbum: false }),

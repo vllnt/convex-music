@@ -1,15 +1,24 @@
+import type { WithoutSystemFields } from "convex/server";
 import { type ObjectType, v } from "convex/values";
-import type { Doc, Id } from "../_generated/dataModel.js";
-import { type MutationCtx, internalMutation, mutation } from "../_generated/server.js";
-import { artistValue, provider, trackValue } from "../validators.js";
+
 import type { Provider } from "../../shared.js";
-import { stalenessWindowMs } from "../sync/lifecycle.js";
+import { definedProps } from "../../shared.js";
+import type { Doc, Id } from "../_generated/dataModel.js";
+import {
+  internalMutation,
+  mutation,
+  type MutationCtx,
+} from "../_generated/server.js";
 import { assertNonEmpty } from "../guards.js";
+import { stalenessWindowMs } from "../sync/lifecycle.js";
+import { artistValue, provider, trackValue } from "../validators.js";
+
 import {
   type ArtistMergeState,
-  type TrackMergeState,
   mergeArtist,
   mergeTrack,
+  type ProviderRef,
+  type TrackMergeState,
 } from "./merge.js";
 
 /** Lowercased, trimmed name — the case-insensitive artist identity key. */
@@ -22,25 +31,29 @@ function unionIds<T extends string>(a: readonly T[], b: readonly T[]): T[] {
   return [...new Set([...a, ...b])];
 }
 
-function artistMergeState(doc: Doc<"artists">): ArtistMergeState {
+function artistMergeState(document: Doc<"artists">): ArtistMergeState {
   return {
-    genres: doc.genres,
-    popularity: doc.popularity,
-    imageUrl: doc.imageUrl,
-    country: doc.country,
-    gender: doc.gender,
-    debutYear: doc.debutYear,
-    members: doc.members,
-    providers: doc.providers,
+    genres: document.genres,
+    ...definedProps({
+      country: document.country,
+      debutYear: document.debutYear,
+      gender: document.gender,
+      imageUrl: document.imageUrl,
+      members: document.members,
+      popularity: document.popularity,
+    }),
+    providers: document.providers,
   };
 }
 
-function trackMergeState(doc: Doc<"tracks">): TrackMergeState {
+function trackMergeState(document: Doc<"tracks">): TrackMergeState {
   return {
-    genres: doc.genres,
-    popularity: doc.popularity,
-    durationMs: doc.durationMs,
-    providers: doc.providers,
+    genres: document.genres,
+    ...definedProps({
+      durationMs: document.durationMs,
+      popularity: document.popularity,
+    }),
+    providers: document.providers,
   };
 }
 
@@ -59,13 +72,13 @@ async function findArtistByProvider(
   return link?.artistId ?? null;
 }
 
-/** Ensure exactly one `(artistId, provider)` link points at `providerId`. */
+/** Leave one `(artistId, provider)` link, pointing at `providerId`. */
 async function linkArtistProvider(
   ctx: MutationCtx,
   artistId: Id<"artists">,
-  prov: Provider,
-  providerId: string,
+  source: ProviderRef,
 ): Promise<void> {
+  const { provider: prov, providerId } = source;
   const links = await ctx.db
     .query("artistProviders")
     .withIndex("by_artist", (q) => q.eq("artistId", artistId))
@@ -77,7 +90,11 @@ async function linkArtistProvider(
       .map((link) => ctx.db.delete("artistProviders", link._id)),
   );
   if (!sameProvider.some((link) => link.providerId === providerId)) {
-    await ctx.db.insert("artistProviders", { artistId, provider: prov, providerId });
+    await ctx.db.insert("artistProviders", {
+      artistId,
+      provider: prov,
+      providerId,
+    });
   }
 }
 
@@ -96,13 +113,13 @@ async function findTrackByProvider(
   return link?.trackId ?? null;
 }
 
-/** Ensure exactly one `(trackId, provider)` link points at `providerId`. */
+/** Leave one `(trackId, provider)` link, pointing at `providerId`. */
 async function linkTrackProvider(
   ctx: MutationCtx,
   trackId: Id<"tracks">,
-  prov: Provider,
-  providerId: string,
+  source: ProviderRef,
 ): Promise<void> {
+  const { provider: prov, providerId } = source;
   const links = await ctx.db
     .query("trackProviders")
     .withIndex("by_track", (q) => q.eq("trackId", trackId))
@@ -114,15 +131,67 @@ async function linkTrackProvider(
       .map((link) => ctx.db.delete("trackProviders", link._id)),
   );
   if (!sameProvider.some((link) => link.providerId === providerId)) {
-    await ctx.db.insert("trackProviders", { trackId, provider: prov, providerId });
+    await ctx.db.insert("trackProviders", {
+      provider: prov,
+      providerId,
+      trackId,
+    });
   }
 }
 
 const upsertArtistArgs = {
-  provider,
   externalId: v.string(),
+  provider,
   value: artistValue,
 };
+
+/** Sync columns of a row that a provider import wrote now. */
+function syncedFields(now: number, popularity?: number) {
+  return {
+    lastSyncedAt: now,
+    nextSyncAt: now + stalenessWindowMs(popularity),
+    syncStatus: "synced" as const,
+    updatedAt: now,
+  };
+}
+
+/** A successful sync clears the error state of an existing row. */
+const CLEARED_SYNC_ERROR = {
+  lastSyncError: undefined,
+  syncRetryCount: undefined,
+};
+
+/** The artist a provider artist resolves to: its provider link, else its `nameKey`. */
+async function findArtistFor(
+  ctx: MutationCtx,
+  source: ProviderRef,
+  nameKey: string,
+): Promise<Doc<"artists"> | null> {
+  const linked = await findArtistByProvider(
+    ctx,
+    source.provider,
+    source.providerId,
+  );
+  if (linked) return await ctx.db.get("artists", linked);
+  return await ctx.db
+    .query("artists")
+    .withIndex("by_name_key", (q) => q.eq("nameKey", nameKey))
+    .first();
+}
+
+/** Insert the artist, or patch the existing row. Returns the artist id. */
+async function saveArtist(
+  ctx: MutationCtx,
+  existing: Doc<"artists"> | null,
+  fields: WithoutSystemFields<Doc<"artists">>,
+): Promise<Id<"artists">> {
+  if (!existing) return await ctx.db.insert("artists", fields);
+  await ctx.db.patch("artists", existing._id, {
+    ...fields,
+    ...CLEARED_SYNC_ERROR,
+  });
+  return existing._id;
+}
 
 async function upsertArtistRecord(
   ctx: MutationCtx,
@@ -132,42 +201,20 @@ async function upsertArtistRecord(
   assertNonEmpty(args.value.name.trim(), "name");
   const now = Date.now();
   const nameKey = nameKeyOf(args.value.name);
-  const byProviderId = await findArtistByProvider(
-    ctx,
-    args.provider,
-    args.externalId,
-  );
-  const existing = byProviderId
-    ? await ctx.db.get("artists", byProviderId)
-    : await ctx.db
-        .query("artists")
-        .withIndex("by_name_key", (q) => q.eq("nameKey", nameKey))
-        .first();
+  const source = { provider: args.provider, providerId: args.externalId };
+  const existing = await findArtistFor(ctx, source, nameKey);
   const merged = mergeArtist(
     existing ? artistMergeState(existing) : null,
-    args.provider,
-    args.externalId,
+    source,
     args.value,
   );
-  const fields = {
+  const artistId = await saveArtist(ctx, existing, {
     name: args.value.name,
     nameKey,
     ...merged,
-    updatedAt: now,
-    syncStatus: "synced" as const,
-    lastSyncedAt: now,
-    lastSyncError: undefined,
-    syncRetryCount: undefined,
-    nextSyncAt: now + stalenessWindowMs(merged.popularity),
-  };
-  let artistId: Id<"artists">;
-  if (existing) {
-    await ctx.db.patch("artists", existing._id, fields);
-    artistId = existing._id;
-  } else {
-    artistId = await ctx.db.insert("artists", fields);
-  }
-  await linkArtistProvider(ctx, artistId, args.provider, args.externalId);
+    ...syncedFields(now, merged.popularity),
+  });
+  await linkArtistProvider(ctx, artistId, source);
   return artistId;
 }
 
@@ -183,9 +230,31 @@ async function upsertArtistRecord(
  */
 export const upsertArtist = mutation({
   args: upsertArtistArgs,
-  returns: v.id("artists"),
   handler: upsertArtistRecord,
+  returns: v.id("artists"),
 });
+
+/**
+ * Give a same-named artist this provider's entry and link, only when it has
+ * none for the provider yet; a credit never replaces what an import stored.
+ */
+async function addCreditedProvider(
+  ctx: MutationCtx,
+  existing: Doc<"artists">,
+  source: ProviderRef,
+): Promise<void> {
+  if (existing.providers.some((entry) => entry.provider === source.provider)) {
+    return;
+  }
+  await ctx.db.patch("artists", existing._id, {
+    providers: [
+      ...existing.providers,
+      { genres: [], provider: source.provider, providerId: source.providerId },
+    ],
+    updatedAt: Date.now(),
+  });
+  await linkArtistProvider(ctx, existing._id, source);
+}
 
 /**
  * Resolve an artist credited on a track, album or playlist to its catalog row
@@ -197,8 +266,7 @@ export const upsertArtist = mutation({
  * a name, so it must not replace what a full artist import stored.
  */
 export const linkCreditedArtist = internalMutation({
-  args: { provider, externalId: v.string(), name: v.string() },
-  returns: v.id("artists"),
+  args: { externalId: v.string(), name: v.string(), provider },
   handler: async (ctx, args): Promise<Id<"artists">> => {
     const linked = await findArtistByProvider(
       ctx,
@@ -212,28 +280,18 @@ export const linkCreditedArtist = internalMutation({
       .first();
     if (existing === null) {
       return await upsertArtistRecord(ctx, {
-        provider: args.provider,
         externalId: args.externalId,
-        value: { name: args.name, genres: [] },
+        provider: args.provider,
+        value: { genres: [], name: args.name },
       });
     }
-    if (!existing.providers.some((entry) => entry.provider === args.provider)) {
-      await ctx.db.patch("artists", existing._id, {
-        providers: [
-          ...existing.providers,
-          { provider: args.provider, providerId: args.externalId, genres: [] },
-        ],
-        updatedAt: Date.now(),
-      });
-      await linkArtistProvider(
-        ctx,
-        existing._id,
-        args.provider,
-        args.externalId,
-      );
-    }
+    await addCreditedProvider(ctx, existing, {
+      provider: args.provider,
+      providerId: args.externalId,
+    });
     return existing._id;
   },
+  returns: v.id("artists"),
 });
 
 /**
@@ -242,79 +300,92 @@ export const linkCreditedArtist = internalMutation({
  * Throws if the track has no ISRC (the identity guard). Returns the track id.
  */
 const upsertTrackArgs = {
-  provider,
-  externalId: v.string(),
-  value: trackValue,
   artistIds: v.optional(v.array(v.id("artists"))),
+  externalId: v.string(),
+  provider,
+  value: trackValue,
 };
+
+/**
+ * ISRC-mismatch guard (catalog-store.1): if this provider id already maps to a
+ * track with a DIFFERENT ISRC, the provider disagrees on identity — throw
+ * rather than re-point the link with no error (which would orphan provenance).
+ */
+async function assertSameIsrc(
+  ctx: MutationCtx,
+  source: ProviderRef,
+  isrc: string,
+): Promise<void> {
+  const priorLink = await findTrackByProvider(
+    ctx,
+    source.provider,
+    source.providerId,
+  );
+  const priorTrack = priorLink ? await ctx.db.get("tracks", priorLink) : null;
+  if (priorTrack && priorTrack.isrc !== isrc) {
+    throw new Error(
+      `provider ${source.provider} id ${source.providerId} changed ISRC ` +
+        `${priorTrack.isrc} -> ${isrc}; refusing to silently re-link`,
+    );
+  }
+}
+
+/** Insert the track, or patch the existing row. Returns the track id. */
+async function saveTrack(
+  ctx: MutationCtx,
+  existing: Doc<"tracks"> | null,
+  fields: WithoutSystemFields<Doc<"tracks">>,
+): Promise<Id<"tracks">> {
+  if (!existing) return await ctx.db.insert("tracks", fields);
+  await ctx.db.patch("tracks", existing._id, {
+    ...fields,
+    ...CLEARED_SYNC_ERROR,
+  });
+  return existing._id;
+}
+
+/** A track's ISRC, its catalog identity: a track without one is rejected. */
+function requireIsrc(value: { isrc?: string }): string {
+  if (value.isrc === undefined) {
+    throw new Error("upsertTrack requires the track to carry an ISRC");
+  }
+  assertNonEmpty(value.isrc, "isrc");
+  return value.isrc;
+}
 
 async function upsertTrackRecord(
   ctx: MutationCtx,
   args: ObjectType<typeof upsertTrackArgs>,
 ): Promise<Id<"tracks">> {
-  if (args.value.isrc === undefined) {
-    throw new Error("upsertTrack requires the track to carry an ISRC");
-  }
-  const isrc = args.value.isrc;
-  assertNonEmpty(isrc, "isrc");
+  const isrc = requireIsrc(args.value);
   assertNonEmpty(args.externalId, "externalId");
   const now = Date.now();
-  // ISRC-mismatch guard (catalog-store.1): if this provider id already maps to
-  // a track with a DIFFERENT ISRC, the provider disagrees on identity — throw
-  // rather than silently re-point the link (which would orphan provenance).
-  const priorLink = await findTrackByProvider(
-    ctx,
-    args.provider,
-    args.externalId,
-  );
-  const priorTrack = priorLink ? await ctx.db.get("tracks", priorLink) : null;
-  if (priorTrack && priorTrack.isrc !== isrc) {
-    throw new Error(
-      `provider ${args.provider} id ${args.externalId} changed ISRC ` +
-        `${priorTrack.isrc} -> ${isrc}; refusing to silently re-link`,
-    );
-  }
+  const source = { provider: args.provider, providerId: args.externalId };
+  await assertSameIsrc(ctx, source, isrc);
   const existing = await ctx.db
     .query("tracks")
     .withIndex("by_isrc", (q) => q.eq("isrc", isrc))
     .unique();
   const merged = mergeTrack(
     existing ? trackMergeState(existing) : null,
-    args.provider,
-    args.externalId,
+    source,
     args.value,
   );
-  const artistIds = unionIds(
-    existing?.artistIds ?? [],
-    args.artistIds ?? [],
-  );
-  const fields = {
+  const trackId = await saveTrack(ctx, existing, {
+    artistIds: unionIds(existing?.artistIds ?? [], args.artistIds ?? []),
     isrc,
     title: args.value.title,
-    artistIds,
     ...merged,
-    updatedAt: now,
-    syncStatus: "synced" as const,
-    lastSyncedAt: now,
-    lastSyncError: undefined,
-    syncRetryCount: undefined,
-    nextSyncAt: now + stalenessWindowMs(merged.popularity),
-  };
-  let trackId: Id<"tracks">;
-  if (existing) {
-    await ctx.db.patch("tracks", existing._id, fields);
-    trackId = existing._id;
-  } else {
-    trackId = await ctx.db.insert("tracks", fields);
-  }
-  await linkTrackProvider(ctx, trackId, args.provider, args.externalId);
+    ...syncedFields(now, merged.popularity),
+  });
+  await linkTrackProvider(ctx, trackId, source);
   return trackId;
 }
 
 export const upsertTrack = mutation({
   args: upsertTrackArgs,
-  returns: v.id("tracks"),
   handler: upsertTrackRecord,
+  returns: v.id("tracks"),
 });
 
 export const UPSERT_TRACKS_BATCH = 50;
@@ -324,32 +395,57 @@ export const upsertTracks = internalMutation({
     provider,
     tracks: v.array(
       v.object({
+        artistIds: v.optional(v.array(v.id("artists"))),
         externalId: v.string(),
         value: trackValue,
-        artistIds: v.optional(v.array(v.id("artists"))),
       }),
     ),
   },
-  returns: v.array(
-    v.union(v.object({ trackId: v.id("tracks") }), v.object({ error: v.string() })),
-  ),
   handler: async (ctx, args) => {
     if (args.tracks.length > UPSERT_TRACKS_BATCH) {
-      throw new Error(`upsertTracks accepts at most ${String(UPSERT_TRACKS_BATCH)} tracks`);
+      throw new Error(
+        `upsertTracks accepts at most ${String(UPSERT_TRACKS_BATCH)} tracks`,
+      );
     }
-    const results: Array<{ trackId: Id<"tracks"> } | { error: string }> = [];
+    const results: ({ error: string } | { trackId: Id<"tracks"> })[] = [];
     for (const track of args.tracks) {
       try {
         results.push({
-          trackId: await upsertTrackRecord(ctx, { provider: args.provider, ...track }),
+          trackId: await upsertTrackRecord(ctx, {
+            provider: args.provider,
+            ...track,
+          }),
         });
-      } catch (err) {
-        results.push({ error: String(err).replace(/^Error: /, "") });
+      } catch (error) {
+        results.push({ error: String(error).replace(/^Error: /, "") });
       }
     }
     return results;
   },
+  returns: v.array(
+    v.union(
+      v.object({ trackId: v.id("tracks") }),
+      v.object({ error: v.string() }),
+    ),
+  ),
 });
+
+/**
+ * Membership after an upsert: `trackIds` replaces the stored list, unless the
+ * caller marks it partial (`membershipComplete: false`), which merges it in.
+ */
+function membershipAfter(
+  stored: null | { trackIds: Id<"tracks">[] },
+  given: { membershipComplete?: boolean; trackIds: Id<"tracks">[] },
+) {
+  return {
+    membershipComplete: given.membershipComplete ?? true,
+    trackIds:
+      stored && given.membershipComplete === false
+        ? unionIds(stored.trackIds, given.trackIds)
+        : given.trackIds,
+  };
+}
 
 /**
  * Upsert a playlist by its source-provider identity. `trackIds` is the resolved
@@ -357,99 +453,88 @@ export const upsertTracks = internalMutation({
  */
 export const upsertPlaylist = mutation({
   args: {
+    coverUrl: v.optional(v.string()),
+    description: v.optional(v.string()),
+    membershipComplete: v.optional(v.boolean()),
+    owner: v.optional(v.string()),
     provider,
     providerId: v.string(),
     title: v.string(),
-    description: v.optional(v.string()),
-    coverUrl: v.optional(v.string()),
-    url: v.optional(v.string()),
-    owner: v.optional(v.string()),
     trackIds: v.array(v.id("tracks")),
-    membershipComplete: v.optional(v.boolean()),
+    url: v.optional(v.string()),
   },
-  returns: v.id("playlists"),
   handler: async (ctx, args): Promise<Id<"playlists">> => {
     assertNonEmpty(args.providerId, "providerId");
-    const now = Date.now();
     const existing = await ctx.db
       .query("playlists")
       .withIndex("by_provider", (q) =>
         q.eq("provider", args.provider).eq("providerId", args.providerId),
       )
       .unique();
+    // The validator leaves out the optional args a caller did not pass.
+    const { membershipComplete, trackIds, ...given } = args;
     const fields = {
-      title: args.title,
-      provider: args.provider,
-      providerId: args.providerId,
-      description: args.description,
-      coverUrl: args.coverUrl,
-      url: args.url,
-      owner: args.owner,
-      trackIds:
-        existing && args.membershipComplete === false
-          ? unionIds(existing.trackIds, args.trackIds)
-          : args.trackIds,
-      membershipComplete: args.membershipComplete ?? true,
-      updatedAt: now,
-      syncStatus: "synced" as const,
-      lastSyncedAt: now,
-      nextSyncAt: now + stalenessWindowMs(undefined),
+      ...given,
+      ...membershipAfter(existing, args),
+      ...syncedFields(Date.now()),
     };
     if (existing) {
-      await ctx.db.patch("playlists", existing._id, fields);
+      // Optional fields the caller left out are cleared.
+      await ctx.db.patch("playlists", existing._id, {
+        coverUrl: undefined,
+        description: undefined,
+        owner: undefined,
+        url: undefined,
+        ...fields,
+      });
       return existing._id;
     }
     return await ctx.db.insert("playlists", fields);
   },
+  returns: v.id("playlists"),
 });
 
 /** Upsert an album by source-provider identity (provider + providerId). */
 export const upsertAlbum = mutation({
   args: {
+    artistIds: v.array(v.id("artists")),
+    coverUrl: v.optional(v.string()),
+    membershipComplete: v.optional(v.boolean()),
     provider,
     providerId: v.string(),
-    title: v.string(),
-    artistIds: v.array(v.id("artists")),
     releaseDate: v.optional(v.string()),
-    coverUrl: v.optional(v.string()),
-    url: v.optional(v.string()),
+    title: v.string(),
     trackCount: v.optional(v.number()),
     trackIds: v.array(v.id("tracks")),
-    membershipComplete: v.optional(v.boolean()),
+    url: v.optional(v.string()),
   },
-  returns: v.id("albums"),
   handler: async (ctx, args): Promise<Id<"albums">> => {
     assertNonEmpty(args.providerId, "providerId");
-    const now = Date.now();
     const existing = await ctx.db
       .query("albums")
       .withIndex("by_provider", (q) =>
         q.eq("provider", args.provider).eq("providerId", args.providerId),
       )
       .unique();
+    // The validator leaves out the optional args a caller did not pass.
+    const { membershipComplete, trackIds, ...given } = args;
     const fields = {
-      title: args.title,
-      provider: args.provider,
-      providerId: args.providerId,
-      artistIds: args.artistIds,
-      releaseDate: args.releaseDate,
-      coverUrl: args.coverUrl,
-      url: args.url,
-      trackCount: args.trackCount,
-      trackIds:
-        existing && args.membershipComplete === false
-          ? unionIds(existing.trackIds, args.trackIds)
-          : args.trackIds,
-      membershipComplete: args.membershipComplete ?? true,
-      updatedAt: now,
-      syncStatus: "synced" as const,
-      lastSyncedAt: now,
-      nextSyncAt: now + stalenessWindowMs(undefined),
+      ...given,
+      ...membershipAfter(existing, args),
+      ...syncedFields(Date.now()),
     };
     if (existing) {
-      await ctx.db.patch("albums", existing._id, fields);
+      // Optional fields the caller left out are cleared.
+      await ctx.db.patch("albums", existing._id, {
+        coverUrl: undefined,
+        releaseDate: undefined,
+        trackCount: undefined,
+        url: undefined,
+        ...fields,
+      });
       return existing._id;
     }
     return await ctx.db.insert("albums", fields);
   },
+  returns: v.id("albums"),
 });

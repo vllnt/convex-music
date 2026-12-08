@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { expect, test, vi } from "vitest";
+
 import { api, internal } from "./_generated/api.js";
 import schema from "./schema.js";
 
@@ -15,14 +16,14 @@ test("reconcileCacheStats backfills pre-upgrade rows in bounded batches", async 
   try {
     const t = setup();
     await t.run(async (ctx) => {
-      for (let index = 0; index < 101; index += 1) {
+      for (const index of Array.from({ length: 101 }).keys()) {
         await ctx.db.insert("cacheEntries", {
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          externalId: `legacy-${index}`,
+          fetchedAt: 1,
           kind: "artist",
           provider: "wikidata",
-          externalId: `legacy-${index}`,
-          value: { name: `Legacy ${index}`, genres: [] },
-          fetchedAt: 1,
-          expiresAt: Number.MAX_SAFE_INTEGER,
+          value: { genres: [], name: `Legacy ${index}` },
         });
       }
     });
@@ -40,27 +41,27 @@ test("cache mutations count an uncounted row exactly once", async () => {
   const t = setup();
   await t.run(async (ctx) => {
     await ctx.db.insert("cacheEntries", {
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      externalId: "legacy",
+      fetchedAt: 1,
       kind: "artist",
       provider: "wikidata",
-      externalId: "legacy",
-      value: { name: "Legacy", genres: [] },
-      fetchedAt: 1,
-      expiresAt: Number.MAX_SAFE_INTEGER,
+      value: { genres: [], name: "Legacy" },
     });
   });
 
   await t.mutation(api.mutations.put, {
+    externalId: "legacy",
     kind: "artist",
     provider: "wikidata",
-    externalId: "legacy",
-    value: { name: "Updated", genres: [] },
+    value: { genres: [], name: "Updated" },
   });
   expect(await t.query(api.queries.stats, {})).toEqual({ total: 1 });
   expect(
     await t.mutation(api.mutations.invalidate, {
+      externalId: "legacy",
       kind: "artist",
       provider: "wikidata",
-      externalId: "legacy",
     }),
   ).toBe(true);
   expect(await t.query(api.queries.stats, {})).toEqual({ total: 0 });
@@ -70,19 +71,19 @@ test("invalidating an uncounted legacy row never decrements the maintained total
   const t = setup();
   await t.run(async (ctx) => {
     await ctx.db.insert("cacheEntries", {
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      externalId: "invalidated-legacy",
+      fetchedAt: 1,
       kind: "artist",
       provider: "wikidata",
-      externalId: "invalidated-legacy",
-      value: { name: "Legacy", genres: [] },
-      fetchedAt: 1,
-      expiresAt: Number.MAX_SAFE_INTEGER,
+      value: { genres: [], name: "Legacy" },
     });
   });
   expect(
     await t.mutation(api.mutations.invalidate, {
+      externalId: "invalidated-legacy",
       kind: "artist",
       provider: "wikidata",
-      externalId: "invalidated-legacy",
     }),
   ).toBe(true);
   expect(await t.query(api.queries.stats, {})).toEqual({ total: 0 });
@@ -92,12 +93,12 @@ test("pruning an uncounted legacy row never decrements the maintained total", as
   const t = setup();
   await t.run(async (ctx) => {
     await ctx.db.insert("cacheEntries", {
+      expiresAt: 1,
+      externalId: "expired-legacy",
+      fetchedAt: 1,
       kind: "artist",
       provider: "wikidata",
-      externalId: "expired-legacy",
-      value: { name: "Legacy", genres: [] },
-      fetchedAt: 1,
-      expiresAt: 1,
+      value: { genres: [], name: "Legacy" },
     });
   });
   expect(await t.mutation(api.mutations.pruneExpired, {})).toBe(1);
@@ -108,17 +109,17 @@ test("import heartbeat rejects a request that no longer owns a running lease", a
   const t = setup();
   const requestId = await t.run((ctx) =>
     ctx.db.insert("importRequests", {
+      dedupeKey: "heartbeat-test",
       entityType: "track",
-      requestType: "import",
-      targetMode: "providerId",
-      providerScope: "spotify",
+      priority: "normal",
       provider: "spotify",
       providerId: "track",
-      priority: "normal",
-      status: "queued",
-      dedupeKey: "heartbeat-test",
-      retryCount: 0,
+      providerScope: "spotify",
       requestedAt: 1,
+      requestType: "import",
+      retryCount: 0,
+      status: "queued",
+      targetMode: "providerId",
       updatedAt: 1,
     }),
   );

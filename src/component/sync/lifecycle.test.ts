@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
+
 import {
-  MAX_SYNC_RETRIES,
-  STALENESS_MS,
   assertRepairTransition,
   assertSyncTransition,
   canRepairTransition,
   canSyncTransition,
   isStale,
+  MAX_SYNC_RETRIES,
   shouldSyncRetry,
+  STALENESS_MS,
   stalenessWindowMs,
   syncRetryDelayMs,
 } from "./lifecycle.js";
@@ -22,10 +23,12 @@ describe("sync transitions", () => {
     expect(canSyncTransition("synced", "running")).toBe(false);
   });
   it("asserts", () => {
-    expect(() => assertSyncTransition("running", "synced")).not.toThrow();
-    expect(() => assertSyncTransition("synced", "running")).toThrow(
-      /Invalid sync transition/,
-    );
+    expect(() => {
+      assertSyncTransition("running", "synced");
+    }).not.toThrow();
+    expect(() => {
+      assertSyncTransition("synced", "running");
+    }).toThrow(/Invalid sync transition/);
   });
 });
 
@@ -36,10 +39,12 @@ describe("repair transitions", () => {
     expect(canRepairTransition("failed_repair", "clean")).toBe(false);
   });
   it("asserts", () => {
-    expect(() => assertRepairTransition("needs_repair", "repairing")).not.toThrow();
-    expect(() => assertRepairTransition("clean", "repairing")).toThrow(
-      /Invalid repair transition/,
-    );
+    expect(() => {
+      assertRepairTransition("needs_repair", "repairing");
+    }).not.toThrow();
+    expect(() => {
+      assertRepairTransition("clean", "repairing");
+    }).toThrow(/Invalid repair transition/);
   });
 });
 
@@ -61,7 +66,7 @@ describe("staleness by popularity", () => {
     expect(stalenessWindowMs(80)).toBe(STALENESS_MS.high);
     expect(stalenessWindowMs(50)).toBe(STALENESS_MS.medium);
     expect(stalenessWindowMs(10)).toBe(STALENESS_MS.low);
-    expect(stalenessWindowMs(undefined)).toBe(STALENESS_MS.low);
+    expect(stalenessWindowMs()).toBe(STALENESS_MS.low);
   });
   it("isStale honors the window + treats never-synced as stale", () => {
     const now = 1_000_000_000_000;

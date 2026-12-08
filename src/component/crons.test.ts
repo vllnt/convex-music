@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import crons from "./crons.js";
 
 describe("crons", () => {
@@ -7,30 +8,98 @@ describe("crons", () => {
       Object.entries(crons.crons).map(([id, job]) => [
         id,
         {
-          schedule: job.schedule,
-          name: job.name,
           args: job.args,
+          name: job.name,
+          schedule: job.schedule,
         },
       ]),
     );
     expect(jobs).toEqual({
-      "music:reconcile-cache-stats": { schedule: { type: "interval", hours: 1 }, name: "mutations:reconcileCacheStats", args: [{}] },
-      "music:prune-expired-cache": { schedule: { type: "interval", hours: 1 }, name: "mutations:pruneExpired", args: [{}] },
-      "music:mark-stale-artists": { schedule: { type: "interval", hours: 24 }, name: "sync/mutations:markStale", args: [{ kind: "artist" }] },
-      "music:mark-stale-tracks": { schedule: { type: "interval", hours: 24 }, name: "sync/mutations:markStale", args: [{ kind: "track" }] },
-      "music:auto-import": { schedule: { type: "interval", hours: 1 }, name: "sources/mutations:kickAutoImport", args: [{}] },
-      "music:refresh-artists": { schedule: { type: "interval", hours: 6 }, name: "sources/actions:runRefresh", args: [{ kind: "artist" }] },
-      "music:refresh-tracks": { schedule: { type: "interval", hours: 6 }, name: "sources/actions:runRefresh", args: [{ kind: "track" }] },
-      "music:recover-artists": { schedule: { type: "interval", hours: 1 }, name: "sync/mutations:recoverStuckSyncs", args: [{ kind: "artist" }] },
-      "music:recover-tracks": { schedule: { type: "interval", hours: 1 }, name: "sync/mutations:recoverStuckSyncs", args: [{ kind: "track" }] },
-      "music:recover-imports-queued": { schedule: { type: "interval", hours: 1 }, name: "imports/mutations:recoverAbandoned", args: [{ status: "queued" }] },
-      "music:recover-imports-claimed": { schedule: { type: "interval", hours: 1 }, name: "imports/mutations:recoverAbandoned", args: [{ status: "claimed" }] },
-      "music:recover-imports-running": { schedule: { type: "interval", hours: 1 }, name: "imports/mutations:recoverAbandoned", args: [{ status: "running" }] },
-      "music:recover-imports-retry_waiting": { schedule: { type: "interval", hours: 1 }, name: "imports/mutations:recoverAbandoned", args: [{ status: "retry_waiting" }] },
-      "music:prune-imports-completed": { schedule: { type: "interval", hours: 24 }, name: "imports/mutations:pruneTerminal", args: [{ status: "completed" }] },
-      "music:prune-imports-failed": { schedule: { type: "interval", hours: 24 }, name: "imports/mutations:pruneTerminal", args: [{ status: "failed" }] },
-      "music:prune-imports-canceled": { schedule: { type: "interval", hours: 24 }, name: "imports/mutations:pruneTerminal", args: [{ status: "canceled" }] },
-      "music:prune-imports-stale": { schedule: { type: "interval", hours: 24 }, name: "imports/mutations:pruneTerminal", args: [{ status: "stale" }] },
+      "music:auto-import": {
+        args: [{}],
+        name: "sources/mutations:kickAutoImport",
+        schedule: { hours: 1, type: "interval" },
+      },
+      "music:mark-stale-artists": {
+        args: [{ kind: "artist" }],
+        name: "sync/mutations:markStale",
+        schedule: { hours: 24, type: "interval" },
+      },
+      "music:mark-stale-tracks": {
+        args: [{ kind: "track" }],
+        name: "sync/mutations:markStale",
+        schedule: { hours: 24, type: "interval" },
+      },
+      "music:prune-expired-cache": {
+        args: [{}],
+        name: "mutations:pruneExpired",
+        schedule: { hours: 1, type: "interval" },
+      },
+      "music:prune-imports-canceled": {
+        args: [{ status: "canceled" }],
+        name: "imports/mutations:pruneTerminal",
+        schedule: { hours: 24, type: "interval" },
+      },
+      "music:prune-imports-completed": {
+        args: [{ status: "completed" }],
+        name: "imports/mutations:pruneTerminal",
+        schedule: { hours: 24, type: "interval" },
+      },
+      "music:prune-imports-failed": {
+        args: [{ status: "failed" }],
+        name: "imports/mutations:pruneTerminal",
+        schedule: { hours: 24, type: "interval" },
+      },
+      "music:prune-imports-stale": {
+        args: [{ status: "stale" }],
+        name: "imports/mutations:pruneTerminal",
+        schedule: { hours: 24, type: "interval" },
+      },
+      "music:reconcile-cache-stats": {
+        args: [{}],
+        name: "mutations:reconcileCacheStats",
+        schedule: { hours: 1, type: "interval" },
+      },
+      "music:recover-artists": {
+        args: [{ kind: "artist" }],
+        name: "sync/mutations:recoverStuckSyncs",
+        schedule: { hours: 1, type: "interval" },
+      },
+      "music:recover-imports-claimed": {
+        args: [{ status: "claimed" }],
+        name: "imports/mutations:recoverAbandoned",
+        schedule: { hours: 1, type: "interval" },
+      },
+      "music:recover-imports-queued": {
+        args: [{ status: "queued" }],
+        name: "imports/mutations:recoverAbandoned",
+        schedule: { hours: 1, type: "interval" },
+      },
+      "music:recover-imports-retry_waiting": {
+        args: [{ status: "retry_waiting" }],
+        name: "imports/mutations:recoverAbandoned",
+        schedule: { hours: 1, type: "interval" },
+      },
+      "music:recover-imports-running": {
+        args: [{ status: "running" }],
+        name: "imports/mutations:recoverAbandoned",
+        schedule: { hours: 1, type: "interval" },
+      },
+      "music:recover-tracks": {
+        args: [{ kind: "track" }],
+        name: "sync/mutations:recoverStuckSyncs",
+        schedule: { hours: 1, type: "interval" },
+      },
+      "music:refresh-artists": {
+        args: [{ kind: "artist" }],
+        name: "sources/actions:runRefresh",
+        schedule: { hours: 6, type: "interval" },
+      },
+      "music:refresh-tracks": {
+        args: [{ kind: "track" }],
+        name: "sources/actions:runRefresh",
+        schedule: { hours: 6, type: "interval" },
+      },
     });
   });
 });

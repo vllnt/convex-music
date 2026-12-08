@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import {
   dailyRotationHash,
   orderByDailyRotation,
@@ -7,7 +8,9 @@ import {
 
 describe("utcDateBucket", () => {
   it("returns the UTC YYYY-MM-DD", () => {
-    expect(utcDateBucket(Date.parse("2026-06-17T13:45:00Z"))).toBe("2026-06-17");
+    expect(utcDateBucket(Date.parse("2026-06-17T13:45:00Z"))).toBe(
+      "2026-06-17",
+    );
   });
 });
 
@@ -27,7 +30,7 @@ describe("dailyRotationHash", () => {
   it("is an unsigned 32-bit int", () => {
     const h = dailyRotationHash("2026-06-17", "anything");
     expect(h).toBeGreaterThanOrEqual(0);
-    expect(h).toBeLessThanOrEqual(0xffffffff);
+    expect(h).toBeLessThanOrEqual(2 ** 32 - 1);
   });
 });
 
@@ -36,10 +39,12 @@ describe("orderByDailyRotation", () => {
 
   it("sorts by ascending rotation hash, all items preserved", () => {
     const ordered = orderByDailyRotation(items, "2026-06-17");
-    expect(new Set(ordered.map((i) => i._id))).toEqual(
+    expect(new Set(ordered.map((index) => index._id))).toEqual(
       new Set(["a", "b", "c", "d"]),
     );
-    const hashes = ordered.map((i) => dailyRotationHash("2026-06-17", i._id));
+    const hashes = ordered.map((index) =>
+      dailyRotationHash("2026-06-17", index._id),
+    );
     expect(hashes).toEqual([...hashes].sort((x, y) => x - y));
   });
 

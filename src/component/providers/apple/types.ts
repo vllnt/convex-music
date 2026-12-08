@@ -4,74 +4,77 @@
  * consumed fields are modeled. The public contract is the normalized schema.
  */
 
-export interface AppleArtwork {
+export type AppleArtwork = {
+  height?: number;
   url: string;
   width?: number;
-  height?: number;
-}
+};
 
-export interface AppleArtistRelationship {
-  data?: Array<{ id: string }>;
-}
+export type AppleArtistRelationship = {
+  data?: { id: string }[];
+};
 
-export interface AppleArtistAttributes {
-  name: string;
-  genreNames?: string[];
-  url?: string;
+export type AppleArtistAttributes = {
   artwork?: AppleArtwork;
-}
-
-export interface AppleSongAttributes {
-  name: string;
-  isrc?: string;
   genreNames?: string[];
+  name: string;
+  url?: string;
+};
+
+export type AppleSongAttributes = {
   artistName: string;
+  artwork?: AppleArtwork;
   durationInMillis?: number;
-  artwork?: AppleArtwork;
-  url?: string;
-  previews?: Array<{ url: string }>;
-}
-
-export interface AppleAlbumAttributes {
+  genreNames?: string[];
+  isrc?: string;
   name: string;
+  previews?: { url: string }[];
+  url?: string;
+};
+
+export type AppleAlbumAttributes = {
   artistName: string;
+  artwork?: AppleArtwork;
+  name: string;
   releaseDate?: string;
   trackCount?: number;
-  artwork?: AppleArtwork;
   url?: string;
-}
+};
 
-export interface ApplePlaylistAttributes {
-  name: string;
-  description?: { standard?: string };
+export type ApplePlaylistAttributes = {
+  artwork?: AppleArtwork;
   curatorName?: string;
-  artwork?: AppleArtwork;
+  description?: { standard?: string };
+  name: string;
   url?: string;
-}
+};
 
-export interface AppleResource<A> {
+export type AppleResource<TAttributes> = {
+  attributes: TAttributes;
   id: string;
-  type: string;
-  attributes: A;
   relationships?: {
     artists?: AppleArtistRelationship;
-    tracks?: { data?: Array<AppleResource<AppleSongAttributes>>; next?: string };
+    tracks?: {
+      data?: AppleResource<AppleSongAttributes>[];
+      next?: string;
+    };
   };
-}
+  type: string;
+};
 
 export type AppleArtist = AppleResource<AppleArtistAttributes>;
 export type AppleSong = AppleResource<AppleSongAttributes>;
 export type AppleAlbum = AppleResource<AppleAlbumAttributes>;
 export type ApplePlaylist = AppleResource<ApplePlaylistAttributes>;
 
-export interface AppleDataResponse<T> {
+export type AppleDataResponse<T> = {
   data: T[];
   next?: string;
-}
+};
 
-export interface AppleSearchResponse {
+export type AppleSearchResponse = {
   results?: {
     artists?: { data: AppleArtist[] };
     songs?: { data: AppleSong[] };
   };
-}
+};

@@ -1,9 +1,11 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
+
+import { register } from "../../src/test.js";
+
 import { api } from "./_generated/api.js";
 import schema from "./schema.js";
-import { register } from "../../src/test.js";
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -16,58 +18,81 @@ function setup() {
 test("getTrackPreview resolves per the field-source policy", async () => {
   const t = setup();
   // same ISRC from two providers -> one unified track, two provenance previews
-  await t.mutation(api.example.upsertTrack, {
-    provider: "spotify",
+  await t.mutation(api.mutations.upsertTrack, {
     externalId: "t1",
-    value: { title: "One More Time", artists: [], isrc: "GBDUW0000059", genres: [], previewUrl: "https://sp/prev" },
+    provider: "spotify",
+    value: {
+      artists: [],
+      genres: [],
+      isrc: "GBDUW0000059",
+      previewUrl: "https://sp/prev",
+      title: "One More Time",
+    },
   });
-  await t.mutation(api.example.upsertTrack, {
-    provider: "apple",
+  await t.mutation(api.mutations.upsertTrack, {
     externalId: "ap1",
-    value: { title: "One More Time", artists: [], isrc: "GBDUW0000059", genres: [], previewUrl: "https://ap/prev" },
+    provider: "apple",
+    value: {
+      artists: [],
+      genres: [],
+      isrc: "GBDUW0000059",
+      previewUrl: "https://ap/prev",
+      title: "One More Time",
+    },
   });
 
   // {from} picks that provider's preview
   expect(
-    await t.query(api.example.getTrackPreview, {
+    await t.query(api.queries.getTrackPreview, {
+      policy: { from: "spotify" },
       provider: "spotify",
       providerId: "t1",
-      policy: { from: "spotify" },
     }),
   ).toBe("https://sp/prev");
 
   // {prefer} skips absent providers
   expect(
-    await t.query(api.example.getTrackPreview, {
+    await t.query(api.queries.getTrackPreview, {
+      policy: { prefer: ["wikidata", "apple"] },
       provider: "apple",
       providerId: "ap1",
-      policy: { prefer: ["wikidata", "apple"] },
     }),
   ).toBe("https://ap/prev");
 
-  // no policy -> no canonical preview (it is inherently per-provider) -> null
+  // no policy -> no canonical preview (previews belong to one provider) -> null
   expect(
-    await t.query(api.example.getTrackPreview, { provider: "spotify", providerId: "t1" }),
+    await t.query(api.queries.getTrackPreview, {
+      provider: "spotify",
+      providerId: "t1",
+    }),
   ).toBeNull();
 
   // unknown provider id -> null
   expect(
-    await t.query(api.example.getTrackPreview, { provider: "deezer", providerId: "nope" }),
+    await t.query(api.queries.getTrackPreview, {
+      provider: "deezer",
+      providerId: "nope",
+    }),
   ).toBeNull();
 });
 
 test("getTrackPreview returns null when the chosen provider has no preview", async () => {
   const t = setup();
-  await t.mutation(api.example.upsertTrack, {
-    provider: "spotify",
+  await t.mutation(api.mutations.upsertTrack, {
     externalId: "t2",
-    value: { title: "No Preview", artists: [], isrc: "GBDUW0000060", genres: [] },
+    provider: "spotify",
+    value: {
+      artists: [],
+      genres: [],
+      isrc: "GBDUW0000060",
+      title: "No Preview",
+    },
   });
   expect(
-    await t.query(api.example.getTrackPreview, {
+    await t.query(api.queries.getTrackPreview, {
+      policy: { from: "spotify" },
       provider: "spotify",
       providerId: "t2",
-      policy: { from: "spotify" },
     }),
   ).toBeNull();
 });

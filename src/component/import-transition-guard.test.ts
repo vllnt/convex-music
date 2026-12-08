@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
+
 import { internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import schema from "./schema.js";
@@ -14,28 +15,28 @@ function setup() {
 /** Args for a provider-id artist import; the transition guard fires before any provider call. */
 function artistImportArgs(requestId: Id<"importRequests">) {
   return {
-    requestId,
-    provider: "spotify" as const,
-    targetMode: "providerId" as const,
     name: "",
+    provider: "spotify" as const,
     providerId: "a1",
+    requestId,
+    targetMode: "providerId" as const,
   };
 }
 
 function insertQueuedRequest(t: ReturnType<typeof setup>) {
   return t.run((ctx) =>
     ctx.db.insert("importRequests", {
+      dedupeKey: "run-import-test",
       entityType: "artist",
-      requestType: "import",
-      targetMode: "providerId",
-      providerScope: "spotify",
+      priority: "normal",
       provider: "spotify",
       providerId: "a1",
-      priority: "normal",
-      status: "queued",
-      dedupeKey: "run-import-test",
-      retryCount: 0,
+      providerScope: "spotify",
       requestedAt: 1,
+      requestType: "import",
+      retryCount: 0,
+      status: "queued",
+      targetMode: "providerId",
       updatedAt: 1,
     }),
   );

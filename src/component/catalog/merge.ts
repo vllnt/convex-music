@@ -6,50 +6,48 @@
  * field-source policy can project across them.
  */
 
-import type {
-  NormalizedArtist,
-  NormalizedTrack,
-} from "../../client/types.js";
+import type { NormalizedArtist, NormalizedTrack } from "../../client/types.js";
 import type { Provider } from "../../shared.js";
+import { definedProps } from "../../shared.js";
 
 /** A provider's contribution to a unified artist. */
-export interface ArtistProviderEntry {
+export type ArtistProviderEntry = {
+  genres?: string[];
+  imageUrl?: string;
+  popularity?: number;
   provider: Provider;
   providerId: string;
-  imageUrl?: string;
   url?: string;
-  popularity?: number;
-  genres?: string[];
-}
+};
 
 /** A provider's contribution to a unified track. */
-export interface TrackProviderEntry {
+export type TrackProviderEntry = {
+  coverUrl?: string;
+  previewUrl?: string;
   provider: Provider;
   providerId: string;
-  previewUrl?: string;
-  coverUrl?: string;
   url?: string;
-}
+};
 
 /** The merged artist columns (excluding identity + lifecycle). */
-export interface ArtistMergeState {
-  genres: string[];
-  popularity?: number;
-  imageUrl?: string;
+export type ArtistMergeState = {
   country?: string;
-  gender?: string;
   debutYear?: number;
-  members?: "solo" | "group";
+  gender?: string;
+  genres: string[];
+  imageUrl?: string;
+  members?: "group" | "solo";
+  popularity?: number;
   providers: ArtistProviderEntry[];
-}
+};
 
 /** The merged track columns (excluding identity + relations + lifecycle). */
-export interface TrackMergeState {
+export type TrackMergeState = {
+  durationMs?: number;
   genres: string[];
   popularity?: number;
-  durationMs?: number;
   providers: TrackProviderEntry[];
-}
+};
 
 /** Set-union two genre lists, preserving first-seen order. */
 function unionGenres(a: readonly string[], b: readonly string[]): string[] {
@@ -57,18 +55,26 @@ function unionGenres(a: readonly string[], b: readonly string[]): string[] {
 }
 
 /** The larger of two optional numbers (undefined acts as absent). */
-function maxDefined(a: number | undefined, b: number | undefined): number | undefined {
+function maxDefined(
+  a: number | undefined,
+  b: number | undefined,
+): number | undefined {
   if (a === undefined) return b;
   if (b === undefined) return a;
   return Math.max(a, b);
 }
+
+/** The provider and its id that a merged value came from. */
+export type ProviderRef = { provider: Provider; providerId: string };
 
 /** Replace this provider's entry in the provenance list, or append it. */
 function upsertEntry<T extends { provider: Provider }>(
   entries: readonly T[],
   entry: T,
 ): T[] {
-  const next = entries.filter((existing) => existing.provider !== entry.provider);
+  const next = entries.filter(
+    (existing) => existing.provider !== entry.provider,
+  );
   next.push(entry);
   return next;
 }
@@ -80,27 +86,30 @@ function upsertEntry<T extends { provider: Provider }>(
  */
 export function mergeArtist(
   existing: ArtistMergeState | null,
-  provider: Provider,
-  externalId: string,
+  source: ProviderRef,
   value: NormalizedArtist,
 ): ArtistMergeState {
   const base: ArtistMergeState = existing ?? { genres: [], providers: [] };
   const entry: ArtistProviderEntry = {
-    provider,
-    providerId: externalId,
-    imageUrl: value.imageUrl,
-    url: value.url,
-    popularity: value.popularity,
+    provider: source.provider,
+    providerId: source.providerId,
+    ...definedProps({
+      imageUrl: value.imageUrl,
+      popularity: value.popularity,
+      url: value.url,
+    }),
     genres: value.genres,
   };
   return {
     genres: unionGenres(base.genres, value.genres),
-    popularity: maxDefined(base.popularity, value.popularity),
-    imageUrl: value.imageUrl ?? base.imageUrl,
-    country: value.country ?? base.country,
-    gender: value.gender ?? base.gender,
-    debutYear: value.debutYear ?? base.debutYear,
-    members: value.members ?? base.members,
+    ...definedProps({
+      country: value.country ?? base.country,
+      debutYear: value.debutYear ?? base.debutYear,
+      gender: value.gender ?? base.gender,
+      imageUrl: value.imageUrl ?? base.imageUrl,
+      members: value.members ?? base.members,
+      popularity: maxDefined(base.popularity, value.popularity),
+    }),
     providers: upsertEntry(base.providers, entry),
   };
 }
@@ -112,23 +121,25 @@ export function mergeArtist(
  * slice lands in `providers[]`.
  */
 export function mergeTrack(
-  existing: TrackMergeState | null,
-  provider: Provider,
-  externalId: string,
+  existing: null | TrackMergeState,
+  source: ProviderRef,
   value: NormalizedTrack,
 ): TrackMergeState {
   const base: TrackMergeState = existing ?? { genres: [], providers: [] };
   const entry: TrackProviderEntry = {
-    provider,
-    providerId: externalId,
-    previewUrl: value.previewUrl,
-    coverUrl: value.coverUrl,
-    url: value.url,
+    provider: source.provider,
+    providerId: source.providerId,
+    ...definedProps({
+      coverUrl: value.coverUrl,
+      previewUrl: value.previewUrl,
+      url: value.url,
+    }),
   };
+  const popularity = maxDefined(base.popularity, value.popularity);
+  const durationMs = maxDefined(base.durationMs, value.durationMs);
   return {
     genres: unionGenres(base.genres, value.genres),
-    popularity: maxDefined(base.popularity, value.popularity),
-    durationMs: maxDefined(base.durationMs, value.durationMs),
+    ...definedProps({ durationMs, popularity }),
     providers: upsertEntry(base.providers, entry),
   };
 }

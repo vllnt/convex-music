@@ -5,17 +5,21 @@
  */
 
 import type { NormalizedArtist } from "../../../client/types.js";
+import { definedProps } from "../../../shared.js";
+
 import type { MusicBrainzArtist } from "./types.js";
 
 /** Parse a leading 4-digit year from an MB `life-span.begin` (`YYYY[-MM-DD]`). */
-function parseYear(begin: string | null | undefined): number | undefined {
+function parseYear(begin: null | string | undefined): number | undefined {
   if (begin === null || begin === undefined) return undefined;
-  const match = begin.match(/^(\d{4})/);
+  const match = /^(\d{4})/.exec(begin);
   return match === null ? undefined : Number(match[1]);
 }
 
 /** MB artist `type` → solo/group (undefined for other types). */
-function membersOf(type: string | null | undefined): "solo" | "group" | undefined {
+function membersOf(
+  type: null | string | undefined,
+): "group" | "solo" | undefined {
   if (type === "Person") return "solo";
   if (type === "Group") return "group";
   return undefined;
@@ -23,12 +27,16 @@ function membersOf(type: string | null | undefined): "solo" | "group" | undefine
 
 /** MusicBrainz artist → normalized artist (facts only; no image/popularity). */
 export function mapMusicBrainzArtist(raw: MusicBrainzArtist): NormalizedArtist {
+  const country = raw.country ?? undefined;
+  const gender = raw.gender ?? undefined;
   return {
-    name: raw.name,
     genres: (raw.tags ?? []).map((tag) => tag.name),
-    country: raw.country ?? undefined,
-    gender: raw.gender ?? undefined,
-    members: membersOf(raw.type),
-    debutYear: parseYear(raw["life-span"]?.begin),
+    name: raw.name,
+    ...definedProps({
+      country,
+      debutYear: parseYear(raw["life-span"]?.begin),
+      gender,
+      members: membersOf(raw.type),
+    }),
   };
 }

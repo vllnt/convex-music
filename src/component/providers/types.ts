@@ -15,74 +15,80 @@ import type {
 import type { Provider } from "../../shared.js";
 
 /** A provider's artist, tagged with its provider id. */
-export interface ProviderArtist {
+export type ProviderArtist = {
   externalId: string;
   value: NormalizedArtist;
-}
+};
 
 /** A provider's track, tagged with its provider id. */
-export interface ProviderTrack {
+export type ProviderTrack = {
   externalId: string;
   value: NormalizedTrack;
-}
+};
 
 /** A provider's album plus its (normalized) track listing. */
-export interface ProviderAlbum {
+export type ProviderAlbum = {
   externalId: string;
-  value: NormalizedAlbum;
-  tracks: ProviderTrack[];
   /** True when provider pagination or a configured cap truncated membership. */
   isPartial?: boolean;
-}
+  tracks: ProviderTrack[];
+  value: NormalizedAlbum;
+};
 
 /** Normalized playlist metadata (membership is carried separately). */
-export interface NormalizedPlaylist {
-  title: string;
-  description?: string;
+export type NormalizedPlaylist = {
   coverUrl?: string;
-  url?: string;
+  description?: string;
   owner?: string;
-}
+  title: string;
+  url?: string;
+};
 
 /** A provider's playlist plus its ordered (normalized) track membership. */
-export interface ProviderPlaylist {
+export type ProviderPlaylist = {
   externalId: string;
-  value: NormalizedPlaylist;
-  tracks: ProviderTrack[];
   /** True when provider pagination or a configured cap truncated membership. */
   isPartial?: boolean;
-}
+  tracks: ProviderTrack[];
+  value: NormalizedPlaylist;
+};
 
 /** A single search hit, discriminated by entity kind. */
 export type ProviderSearchResult =
-  | { type: "artist"; data: ProviderArtist }
-  | { type: "track"; data: ProviderTrack };
+  | { data: ProviderArtist; type: "artist" }
+  | { data: ProviderTrack; type: "track" };
 
 /** An artist's albums, flagged when the listing was truncated. */
-export interface ArtistAlbumsResult {
+export type ArtistAlbumsResult = {
   albums: ProviderAlbum[];
   isPartial: boolean;
-}
+};
 
 /**
  * One music provider behind a uniform interface. Methods take/return the
  * provider's own external ids; values are already normalized.
  */
-export interface MusicProvider {
-  /** The provider id this adapter serves. */
-  readonly id: Provider;
-  /** Fetch one artist by provider id. */
-  getArtist(externalId: string): Promise<ProviderArtist>;
-  /** Fetch one track by provider id. */
-  getTrack(externalId: string): Promise<ProviderTrack>;
+export type MusicProvider = {
   /** Fetch one album (with its tracks) by provider id. */
   getAlbum(externalId: string): Promise<ProviderAlbum>;
-  /** Fetch one playlist (with its track membership) by provider id. */
-  getPlaylist(externalId: string): Promise<ProviderPlaylist>;
-  /** An artist's top tracks. */
-  getArtistTopTracks(externalId: string): Promise<ProviderTrack[]>;
+  /** Fetch one artist by provider id. */
+  getArtist(externalId: string): Promise<ProviderArtist>;
   /** An artist's albums (bounded; `isPartial` when truncated). */
   getArtistAlbums(externalId: string): Promise<ArtistAlbumsResult>;
+  /** An artist's top tracks. */
+  getArtistTopTracks(externalId: string): Promise<ProviderTrack[]>;
+  /** Fetch one playlist (with its track membership) by provider id. */
+  getPlaylist(externalId: string): Promise<ProviderPlaylist>;
+  /**
+   * Batch-fetch full track objects by provider id — used to enrich tracks whose
+   * ISRC was omitted by a playlist/album listing. Optional: only providers whose
+   * listings drop ISRC (Spotify) provide it.
+   */
+  getSeveralTracks?(externalIds: string[]): Promise<ProviderTrack[]>;
+  /** Fetch one track by provider id. */
+  getTrack(externalId: string): Promise<ProviderTrack>;
+  /** The provider id this adapter serves. */
+  readonly id: Provider;
   /** Free-text search for artists or tracks. */
   search(
     query: string,
@@ -90,10 +96,4 @@ export interface MusicProvider {
   ): Promise<ProviderSearchResult[]>;
   /** Resolve tracks by ISRC (cross-provider identity). */
   searchByIsrc(isrc: string): Promise<ProviderTrack[]>;
-  /**
-   * Batch-fetch full track objects by provider id — used to enrich tracks whose
-   * ISRC was omitted by a playlist/album listing. Optional: only providers whose
-   * listings drop ISRC (Spotify) implement it.
-   */
-  getSeveralTracks?(externalIds: string[]): Promise<ProviderTrack[]>;
-}
+};

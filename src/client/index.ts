@@ -3,7 +3,10 @@ import type {
   FunctionReference,
   FunctionReturnType,
 } from "convex/server";
+
 import type { Provider } from "../shared.js";
+import { definedProps } from "../shared.js";
+
 import type {
   CacheEntry,
   CatalogAlbum,
@@ -19,9 +22,9 @@ import type {
 
 /** Arguments to fetch a provider entity into the catalog (read-through). */
 export type FetchInput = {
-  provider: Provider;
   externalId: string;
   force?: boolean;
+  provider: Provider;
 };
 
 /** Arguments to search a provider for artists or tracks. */
@@ -33,24 +36,24 @@ export type SearchInput = {
 
 /** Arguments to import an artist into the catalog. */
 export type ImportArtistInput = {
-  provider: Provider;
-  targetMode: "name" | "providerId";
+  mode?: "import" | "refresh" | "reimport" | "repair";
   name?: string;
+  priority?: "high" | "low" | "normal";
+  provider: Provider;
   providerId?: string;
+  targetMode: "name" | "providerId";
+  /** Track traversal depth: artist only / top tracks / every album track. */
+  tracks?: "all" | "none" | "top";
   /** Back-compat alias for `tracks: "top"`. */
   withTracks?: boolean;
-  /** Track traversal depth: artist only / top tracks / every album track. */
-  tracks?: "none" | "top" | "all";
-  mode?: "import" | "refresh" | "reimport" | "repair";
-  priority?: "high" | "normal" | "low";
 };
 
 /** Arguments shared by every import of an entity by provider id. */
 type ImportByProviderIdInput = {
+  mode?: "import" | "refresh" | "reimport" | "repair";
+  priority?: "high" | "low" | "normal";
   provider: Provider;
   providerId: string;
-  mode?: "import" | "refresh" | "reimport" | "repair";
-  priority?: "high" | "normal" | "low";
 };
 
 /** Arguments to import a track into the catalog. */
@@ -61,12 +64,14 @@ export type ImportTrackInput = ImportByProviderIdInput & {
 
 /** Arguments to import a playlist (+ its tracks) into the catalog. */
 export type ImportPlaylistInput = ImportByProviderIdInput & {
+  // eslint-disable-next-line write-good-comments/write-good-comments -- this TSDoc ships in the published dist/client/index.d.ts, so its wording stays
   /** Cap how many of the playlist's tracks to import. */
   limit?: number;
 };
 
 /** Arguments to import an album by provider id (+ its tracks + artists). */
 export type ImportAlbumInput = ImportByProviderIdInput & {
+  // eslint-disable-next-line write-good-comments/write-good-comments -- this TSDoc ships in the published dist/client/index.d.ts, so its wording stays
   /** Cap how many of the album's tracks to import. */
   limit?: number;
 };
@@ -76,51 +81,51 @@ export type ImportResult = { requestId: string; status: string };
 
 /** Arguments to upsert a provider's artist into the catalog. */
 export type UpsertArtistInput = {
-  provider: Provider;
   externalId: string;
+  provider: Provider;
   value: NormalizedArtist;
 };
 
 /** Arguments to upsert a provider's track (ISRC required) into the catalog. */
 export type UpsertTrackInput = {
-  provider: Provider;
-  externalId: string;
-  value: NormalizedTrack;
   artistIds?: string[];
+  externalId: string;
+  provider: Provider;
+  value: NormalizedTrack;
 };
 
 /** Arguments to upsert a playlist by source-provider identity. */
 export type UpsertPlaylistInput = {
+  coverUrl?: string;
+  description?: string;
+  membershipComplete?: boolean;
+  owner?: string;
   provider: Provider;
   providerId: string;
   title: string;
-  description?: string;
-  coverUrl?: string;
-  url?: string;
-  owner?: string;
   trackIds: string[];
-  membershipComplete?: boolean;
+  url?: string;
 };
 
 /** Arguments to upsert an album by source-provider identity. */
 export type UpsertAlbumInput = {
+  artistIds: string[];
+  coverUrl?: string;
+  membershipComplete?: boolean;
   provider: Provider;
   providerId: string;
-  title: string;
-  artistIds: string[];
   releaseDate?: string;
-  coverUrl?: string;
-  url?: string;
+  title: string;
   trackCount?: number;
   trackIds: string[];
-  membershipComplete?: boolean;
+  url?: string;
 };
 
 /** Arguments to select eligible catalog rows for a daily picker. */
 export type SelectEligibleInput = {
+  excludeIds?: string[];
   kind: "artist" | "track";
   limit: number;
-  excludeIds?: string[];
   salt?: string;
   scanLimit?: number;
 };
@@ -129,17 +134,167 @@ export type SelectEligibleInput = {
  * The component's function references, as exposed on the host via
  * `components.music`.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- exported from the package root; interface vs type alias is public
 export interface MusicComponent {
+  actions: {
+    fetchArtist: FunctionReference<
+      "action",
+      "internal",
+      FetchInput,
+      CatalogArtist | null
+    >;
+    fetchTrack: FunctionReference<
+      "action",
+      "internal",
+      FetchInput,
+      CatalogTrack | null
+    >;
+    resolveByIsrc: FunctionReference<
+      "action",
+      "internal",
+      { isrc: string; provider: Provider },
+      CatalogTrack | null
+    >;
+    search: FunctionReference<"action", "internal", SearchInput, SearchHit[]>;
+  };
+  catalog: {
+    mutations: {
+      upsertAlbum: FunctionReference<
+        "mutation",
+        "internal",
+        UpsertAlbumInput,
+        string
+      >;
+      upsertArtist: FunctionReference<
+        "mutation",
+        "internal",
+        UpsertArtistInput,
+        string
+      >;
+      upsertPlaylist: FunctionReference<
+        "mutation",
+        "internal",
+        UpsertPlaylistInput,
+        string
+      >;
+      upsertTrack: FunctionReference<
+        "mutation",
+        "internal",
+        UpsertTrackInput,
+        string
+      >;
+    };
+    queries: {
+      getAlbum: FunctionReference<
+        "query",
+        "internal",
+        { id: string },
+        CatalogAlbum | null
+      >;
+      getAlbumByProvider: FunctionReference<
+        "query",
+        "internal",
+        { provider: Provider; providerId: string },
+        CatalogAlbum | null
+      >;
+      getArtist: FunctionReference<
+        "query",
+        "internal",
+        { id: string },
+        CatalogArtist | null
+      >;
+      getPlaylist: FunctionReference<
+        "query",
+        "internal",
+        { id: string },
+        CatalogPlaylist | null
+      >;
+      getTrack: FunctionReference<
+        "query",
+        "internal",
+        { id: string },
+        CatalogTrack | null
+      >;
+      getTrackByIsrc: FunctionReference<
+        "query",
+        "internal",
+        { isrc: string },
+        CatalogTrack | null
+      >;
+      searchArtists: FunctionReference<
+        "query",
+        "internal",
+        { limit?: number; query: string },
+        CatalogArtist[]
+      >;
+      searchTracks: FunctionReference<
+        "query",
+        "internal",
+        { limit?: number; query: string },
+        CatalogTrack[]
+      >;
+      selectEligible: FunctionReference<
+        "query",
+        "internal",
+        SelectEligibleInput,
+        (CatalogArtist | CatalogTrack)[]
+      >;
+    };
+  };
+  config: {
+    mutations: {
+      configure: FunctionReference<
+        "mutation",
+        "internal",
+        { provider: Provider; secrets: Record<string, string> },
+        null
+      >;
+      setRefreshEnabled: FunctionReference<
+        "mutation",
+        "internal",
+        { enabled: boolean },
+        null
+      >;
+    };
+  };
+  imports: {
+    actions: {
+      importAlbum: FunctionReference<
+        "action",
+        "internal",
+        ImportAlbumInput,
+        ImportResult
+      >;
+      importArtist: FunctionReference<
+        "action",
+        "internal",
+        ImportArtistInput,
+        ImportResult
+      >;
+      importPlaylist: FunctionReference<
+        "action",
+        "internal",
+        ImportPlaylistInput,
+        ImportResult
+      >;
+      importTrack: FunctionReference<
+        "action",
+        "internal",
+        ImportTrackInput,
+        ImportResult
+      >;
+    };
+  };
   mutations: {
-    put: FunctionReference<"mutation", "internal", PutInput, string>;
     invalidate: FunctionReference<"mutation", "internal", EntryKey, boolean>;
-    reconcileCacheStats: FunctionReference<
+    pruneExpired: FunctionReference<
       "mutation",
       "internal",
       Record<string, never>,
       number
     >;
-    pruneExpired: FunctionReference<
+    put: FunctionReference<"mutation", "internal", PutInput, string>;
+    reconcileCacheStats: FunctionReference<
       "mutation",
       "internal",
       Record<string, never>,
@@ -161,172 +316,29 @@ export interface MusicComponent {
       { total: number }
     >;
   };
-  catalog: {
-    mutations: {
-      upsertArtist: FunctionReference<
-        "mutation",
-        "internal",
-        UpsertArtistInput,
-        string
-      >;
-      upsertTrack: FunctionReference<
-        "mutation",
-        "internal",
-        UpsertTrackInput,
-        string
-      >;
-      upsertPlaylist: FunctionReference<
-        "mutation",
-        "internal",
-        UpsertPlaylistInput,
-        string
-      >;
-      upsertAlbum: FunctionReference<
-        "mutation",
-        "internal",
-        UpsertAlbumInput,
-        string
-      >;
-    };
-    queries: {
-      getArtist: FunctionReference<
-        "query",
-        "internal",
-        { id: string },
-        CatalogArtist | null
-      >;
-      getTrack: FunctionReference<
-        "query",
-        "internal",
-        { id: string },
-        CatalogTrack | null
-      >;
-      getPlaylist: FunctionReference<
-        "query",
-        "internal",
-        { id: string },
-        CatalogPlaylist | null
-      >;
-      getAlbum: FunctionReference<
-        "query",
-        "internal",
-        { id: string },
-        CatalogAlbum | null
-      >;
-      getAlbumByProvider: FunctionReference<
-        "query",
-        "internal",
-        { provider: Provider; providerId: string },
-        CatalogAlbum | null
-      >;
-      getTrackByIsrc: FunctionReference<
-        "query",
-        "internal",
-        { isrc: string },
-        CatalogTrack | null
-      >;
-      searchArtists: FunctionReference<
-        "query",
-        "internal",
-        { query: string; limit?: number },
-        CatalogArtist[]
-      >;
-      searchTracks: FunctionReference<
-        "query",
-        "internal",
-        { query: string; limit?: number },
-        CatalogTrack[]
-      >;
-      selectEligible: FunctionReference<
-        "query",
-        "internal",
-        SelectEligibleInput,
-        Array<CatalogArtist | CatalogTrack>
-      >;
-    };
-  };
-  actions: {
-    fetchArtist: FunctionReference<
-      "action",
-      "internal",
-      FetchInput,
-      CatalogArtist | null
-    >;
-    fetchTrack: FunctionReference<
-      "action",
-      "internal",
-      FetchInput,
-      CatalogTrack | null
-    >;
-    search: FunctionReference<"action", "internal", SearchInput, SearchHit[]>;
-    resolveByIsrc: FunctionReference<
-      "action",
-      "internal",
-      { isrc: string; provider: Provider },
-      CatalogTrack | null
-    >;
-  };
-  config: {
-    mutations: {
-      configure: FunctionReference<
-        "mutation",
-        "internal",
-        { provider: Provider; secrets: Record<string, string> },
-        null
-      >;
-      setRefreshEnabled: FunctionReference<
-        "mutation",
-        "internal",
-        { enabled: boolean },
-        null
-      >;
-    };
-  };
-  imports: {
-    actions: {
-      importArtist: FunctionReference<
-        "action",
-        "internal",
-        ImportArtistInput,
-        ImportResult
-      >;
-      importTrack: FunctionReference<
-        "action",
-        "internal",
-        ImportTrackInput,
-        ImportResult
-      >;
-      importPlaylist: FunctionReference<
-        "action",
-        "internal",
-        ImportPlaylistInput,
-        ImportResult
-      >;
-      importAlbum: FunctionReference<
-        "action",
-        "internal",
-        ImportAlbumInput,
-        ImportResult
-      >;
-    };
-  };
 }
 
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- used in public Music method signatures; interface vs type alias is public
 interface RunQueryCtx {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in dist/client/index.d.ts; this change renames nothing there
   runQuery<Q extends FunctionReference<"query", "internal">>(
     reference: Q,
     args: FunctionArgs<Q>,
   ): Promise<FunctionReturnType<Q>>;
 }
 
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- used in public Music method signatures; interface vs type alias is public
 interface RunMutationCtx {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in dist/client/index.d.ts; this change renames nothing there
   runMutation<M extends FunctionReference<"mutation", "internal">>(
     reference: M,
     args: FunctionArgs<M>,
   ): Promise<FunctionReturnType<M>>;
 }
 
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- used in public Music method signatures; interface vs type alias is public
 interface RunActionCtx {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in dist/client/index.d.ts; this change renames nothing there
   runAction<A extends FunctionReference<"action", "internal">>(
     reference: A,
     args: FunctionArgs<A>,
@@ -394,7 +406,10 @@ export class Music {
 
   /** Upsert a provider's artist into the catalog; returns the unified artist id. */
   upsertArtist(ctx: RunMutationCtx, input: UpsertArtistInput): Promise<string> {
-    return ctx.runMutation(this.component.catalog.mutations.upsertArtist, input);
+    return ctx.runMutation(
+      this.component.catalog.mutations.upsertArtist,
+      input,
+    );
   }
 
   /** Upsert a provider's track (ISRC required); returns the unified track id. */
@@ -452,7 +467,9 @@ export class Music {
 
   /** Resolve a unified track by ISRC. */
   getTrackByIsrc(ctx: RunQueryCtx, isrc: string): Promise<CatalogTrack | null> {
-    return ctx.runQuery(this.component.catalog.queries.getTrackByIsrc, { isrc });
+    return ctx.runQuery(this.component.catalog.queries.getTrackByIsrc, {
+      isrc,
+    });
   }
 
   /** Full-text search artists by name. */
@@ -463,7 +480,7 @@ export class Music {
   ): Promise<CatalogArtist[]> {
     return ctx.runQuery(this.component.catalog.queries.searchArtists, {
       query,
-      limit,
+      ...definedProps({ limit }),
     });
   }
 
@@ -475,7 +492,7 @@ export class Music {
   ): Promise<CatalogTrack[]> {
     return ctx.runQuery(this.component.catalog.queries.searchTracks, {
       query,
-      limit,
+      ...definedProps({ limit }),
     });
   }
 
@@ -483,7 +500,7 @@ export class Music {
   selectEligible(
     ctx: RunQueryCtx,
     input: SelectEligibleInput,
-  ): Promise<Array<CatalogArtist | CatalogTrack>> {
+  ): Promise<(CatalogArtist | CatalogTrack)[]> {
     return ctx.runQuery(this.component.catalog.queries.selectEligible, input);
   }
 
@@ -491,7 +508,10 @@ export class Music {
    * Read-through fetch an artist by provider id, promoting it into the catalog.
    * Cache-through unless `force`. Returns the unified artist row.
    */
-  fetchArtist(ctx: RunActionCtx, input: FetchInput): Promise<CatalogArtist | null> {
+  fetchArtist(
+    ctx: RunActionCtx,
+    input: FetchInput,
+  ): Promise<CatalogArtist | null> {
     return ctx.runAction(this.component.actions.fetchArtist, input);
   }
 
@@ -499,7 +519,10 @@ export class Music {
    * Read-through fetch a track by provider id, promoting it + its artists.
    * Cache-through unless `force`. Returns the unified track row.
    */
-  fetchTrack(ctx: RunActionCtx, input: FetchInput): Promise<CatalogTrack | null> {
+  fetchTrack(
+    ctx: RunActionCtx,
+    input: FetchInput,
+  ): Promise<CatalogTrack | null> {
     return ctx.runAction(this.component.actions.fetchTrack, input);
   }
 
@@ -563,7 +586,10 @@ export class Music {
   }
 
   /** Import a track by provider id into the catalog (+ its credited artists). */
-  importTrack(ctx: RunActionCtx, input: ImportTrackInput): Promise<ImportResult> {
+  importTrack(
+    ctx: RunActionCtx,
+    input: ImportTrackInput,
+  ): Promise<ImportResult> {
     return ctx.runAction(this.component.imports.actions.importTrack, input);
   }
 
@@ -576,7 +602,10 @@ export class Music {
   }
 
   /** Import an album by provider id (+ its tracks + artists) into the catalog. */
-  importAlbum(ctx: RunActionCtx, input: ImportAlbumInput): Promise<ImportResult> {
+  importAlbum(
+    ctx: RunActionCtx,
+    input: ImportAlbumInput,
+  ): Promise<ImportResult> {
     return ctx.runAction(this.component.imports.actions.importAlbum, input);
   }
 }

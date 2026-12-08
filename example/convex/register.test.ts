@@ -1,11 +1,13 @@
 /// <reference types="vite/client" />
-import { convexTest } from "convex-test";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
-import { components } from "./_generated/api.js";
+
 import { Music } from "../../src/client/index.js";
 import { register } from "../../src/test.js";
+
+import { components } from "./_generated/api.js";
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -30,10 +32,10 @@ test("register mounts the component in a host app that has its own tables", asyn
     const noteId = await ctx.db.insert("notes", { body: "hello" });
     await ctx.db.insert("tags", { name: "greeting", noteId });
     await music.put(ctx, {
+      externalId: "t1",
       kind: "track",
       provider: "spotify",
-      externalId: "t1",
-      value: { title: "Song", artists: [{ name: "Artist" }] },
+      value: { artists: [{ name: "Artist" }], title: "Song" },
     });
   });
 
@@ -43,11 +45,11 @@ test("register mounts the component in a host app that has its own tables", asyn
       .withIndex("by_body", (q) => q.eq("body", "hello"))
       .unique();
     const cached = await music.get(ctx, {
+      externalId: "t1",
       kind: "track",
       provider: "spotify",
-      externalId: "t1",
     });
-    return { body: note?.body, stats: await music.stats(ctx), cached };
+    return { body: note?.body, cached, stats: await music.stats(ctx) };
   });
 
   expect(result.body).toBe("hello");

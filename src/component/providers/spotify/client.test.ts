@@ -1,15 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
-import { ProviderHttpError, type FetchDeps } from "../fetch.js";
+
+import { type FetchDeps, ProviderHttpError } from "../fetch.js";
+
 import { fetchSpotifyToken } from "./client.js";
 
-function deps(response: Response, spy?: (init: RequestInit) => void): FetchDeps {
+function deps(
+  response: Response,
+  spy?: (init: RequestInit) => void,
+): FetchDeps {
   return {
     fetch: (_url, init) => {
       spy?.(init);
       return Promise.resolve(response);
     },
-    sleep: () => Promise.resolve(),
     random: () => 0,
+    sleep: () => Promise.resolve(),
   };
 }
 
@@ -17,37 +22,40 @@ describe("fetchSpotifyToken", () => {
   it("exchanges credentials and maps the token + lifetime", async () => {
     let seen: RequestInit | undefined;
     const token = await fetchSpotifyToken(
-      "id",
-      "secret",
-      undefined,
-      deps(
-        new Response(
-          JSON.stringify({
-            access_token: "tok-123",
-            token_type: "Bearer",
-            expires_in: 3600,
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
+      { clientId: "id", clientSecret: "secret" },
+      {
+        deps: deps(
+          new Response(
+            JSON.stringify({
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              access_token: "tok-123",
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              expires_in: 3600,
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              token_type: "Bearer",
+            }),
+            { headers: { "content-type": "application/json" }, status: 200 },
+          ),
+          (init) => {
+            seen = init;
+          },
         ),
-        (init) => {
-          seen = init;
-        },
-      ),
+      },
     );
     expect(token).toEqual({ accessToken: "tok-123", expiresInSec: 3600 });
     expect(seen?.method).toBe("POST");
     expect(seen?.body).toBe("grant_type=client_credentials");
-    const headers = seen?.headers as Record<string, string>;
-    expect(headers["Authorization"]).toBe(`Basic ${btoa("id:secret")}`);
+    const headers = new Headers(seen?.headers);
+    expect(headers.get("Authorization")).toBe(`Basic ${btoa("id:secret")}`);
   });
 
   it("throws on invalid credentials (400)", async () => {
     await expect(
       fetchSpotifyToken(
-        "id",
-        "bad",
-        undefined,
-        deps(new Response("invalid_client", { status: 400 })),
+        { clientId: "id", clientSecret: "bad" },
+        {
+          deps: deps(new Response("invalid_client", { status: 400 })),
+        },
       ),
     ).rejects.toThrow(ProviderHttpError);
   });
@@ -59,17 +67,22 @@ describe("fetchSpotifyToken", () => {
         Promise.resolve(
           new Response(
             JSON.stringify({
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
               access_token: "g",
-              token_type: "Bearer",
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
               expires_in: 10,
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- Spotify Web API field name
+              token_type: "Bearer",
             }),
-            { status: 200, headers: { "content-type": "application/json" } },
+            { headers: { "content-type": "application/json" }, status: 200 },
           ),
         ),
       ),
     );
     try {
-      expect(await fetchSpotifyToken("id", "secret")).toEqual({
+      expect(
+        await fetchSpotifyToken({ clientId: "id", clientSecret: "secret" }),
+      ).toEqual({
         accessToken: "g",
         expiresInSec: 10,
       });

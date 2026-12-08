@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
+
 import { expect, test } from "vitest";
 
 /** Files a consumer (or a coding agent) reads from `node_modules/@vllnt/convex-music/`. */
@@ -39,7 +40,9 @@ function packedFiles() {
     ["pack", "--dry-run", "--json", "--ignore-scripts"],
     { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
   );
-  const [report] = JSON.parse(output);
+  const [report] = /** @type {{ files: { path: string }[] }[]} */ (
+    JSON.parse(output)
+  );
   return new Set(report.files.map((file) => file.path));
 }
 

@@ -7,12 +7,14 @@
  */
 
 import {
+  chunked,
   DEFAULT_RETRY_CONFIG,
-  type FetchDeps,
-  type RetryConfig,
   defaultFetchDeps,
+  type FetchDeps,
   fetchJson,
   mapWithConcurrency,
+  type QueryPairs,
+  type RetryConfig,
 } from "../fetch.js";
 import type {
   ArtistAlbumsResult,
@@ -23,6 +25,7 @@ import type {
   ProviderSearchResult,
   ProviderTrack,
 } from "../types.js";
+
 import {
   mapAppleAlbum,
   mapAppleArtist,
@@ -42,32 +45,32 @@ import type {
 export const APPLE_API_BASE = "https://api.music.apple.com/v1";
 
 /** Tunable Apple limits (all overridable via mount policy). */
-export interface AppleConfig {
-  /** Storefront / locale segment (e.g. `us`). */
-  storefront: string;
-  /** Retry/timeout policy for each call. */
-  retry: RetryConfig;
-  /** Max results per free-text search. */
-  searchLimit: number;
+export type AppleConfig = {
   /** Page size for artist-album listings. */
   albumLimit: number;
-  /** Cap on albums per artist. */
-  maxAlbumsPerArtist: number;
   /** Ids per batch songs request. */
   batchSize: number;
   /** Concurrent batch requests. */
   concurrency: number;
-}
+  /** Cap on albums per artist. */
+  maxAlbumsPerArtist: number;
+  /** Retry/timeout policy for each call. */
+  retry: RetryConfig;
+  /** Max results per free-text search. */
+  searchLimit: number;
+  /** Storefront / locale segment (e.g. `us`). */
+  storefront: string;
+};
 
 /** Default Apple limits. */
 export const DEFAULT_APPLE_CONFIG: AppleConfig = {
-  storefront: "us",
-  retry: DEFAULT_RETRY_CONFIG,
-  searchLimit: 10,
   albumLimit: 30,
-  maxAlbumsPerArtist: 30,
   batchSize: 25,
   concurrency: 5,
+  maxAlbumsPerArtist: 30,
+  retry: DEFAULT_RETRY_CONFIG,
+  searchLimit: 10,
+  storefront: "us",
 };
 
 export class AppleProvider implements MusicProvider {
@@ -83,22 +86,18 @@ export class AppleProvider implements MusicProvider {
     return `/catalog/${this.cfg.storefront}`;
   }
 
-  private async api<T>(
-    path: string,
-    params: Record<string, string> = {},
-  ): Promise<T> {
+  private async api<T>(path: string, parameters: QueryPairs = []): Promise<T> {
     const token = await this.getToken();
     const url = new URL(APPLE_API_BASE + path);
-    for (const [key, value] of Object.entries(params)) {
+    for (const [key, value] of parameters) {
       url.searchParams.set(key, value);
     }
-    return fetchJson<T>(
-      "apple",
-      url.toString(),
-      { headers: { Authorization: `Bearer ${token}` } },
-      this.cfg.retry,
-      this.deps,
-    );
+    return fetchJson<T>("apple", url.toString(), {
+      deps: this.deps,
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- HTTP header name
+      init: { headers: { Authorization: `Bearer ${token}` } },
+      retry: this.cfg.retry,
+    });
   }
 
   private firstOrThrow<T>(data: T[], kind: string, id: string): T {
@@ -115,64 +114,67 @@ export class AppleProvider implements MusicProvider {
     const tracks = raw.relationships?.tracks?.data ?? [];
     return {
       externalId: raw.id,
-      value: mapAppleAlbum(raw),
-      tracks: tracks.map((track) => this.toTrack(track)),
       isPartial: raw.relationships?.tracks?.next !== undefined,
+      tracks: tracks.map((track) => this.toTrack(track)),
+      value: mapAppleAlbum(raw),
     };
   }
 
   async getArtist(externalId: string): Promise<ProviderArtist> {
-    const res = await this.api<AppleDataResponse<AppleArtist>>(
+    const response = await this.api<AppleDataResponse<AppleArtist>>(
       `${this.catalog}/artists/${encodeURIComponent(externalId)}`,
     );
-    const raw = this.firstOrThrow(res.data, "artist", externalId);
+    const raw = this.firstOrThrow(response.data, "artist", externalId);
     return { externalId: raw.id, value: mapAppleArtist(raw) };
   }
 
   async getTrack(externalId: string): Promise<ProviderTrack> {
-    const res = await this.api<AppleDataResponse<AppleSong>>(
+    const response = await this.api<AppleDataResponse<AppleSong>>(
       `${this.catalog}/songs/${encodeURIComponent(externalId)}`,
     );
-    return this.toTrack(this.firstOrThrow(res.data, "song", externalId));
+    return this.toTrack(this.firstOrThrow(response.data, "song", externalId));
   }
 
   async getAlbum(externalId: string): Promise<ProviderAlbum> {
-    const res = await this.api<AppleDataResponse<AppleAlbum>>(
+    const response = await this.api<AppleDataResponse<AppleAlbum>>(
       `${this.catalog}/albums/${encodeURIComponent(externalId)}`,
-      { include: "tracks,artists" },
+      [["include", "tracks,artists"]],
     );
-    return this.toAlbum(this.firstOrThrow(res.data, "album", externalId));
+    return this.toAlbum(this.firstOrThrow(response.data, "album", externalId));
   }
 
   async getPlaylist(externalId: string): Promise<ProviderPlaylist> {
-    const res = await this.api<AppleDataResponse<ApplePlaylist>>(
+    const response = await this.api<AppleDataResponse<ApplePlaylist>>(
       `${this.catalog}/playlists/${encodeURIComponent(externalId)}`,
-      { include: "tracks" },
+      [["include", "tracks"]],
     );
-    const raw = this.firstOrThrow(res.data, "playlist", externalId);
+    const raw = this.firstOrThrow(response.data, "playlist", externalId);
     const tracks = raw.relationships?.tracks?.data ?? [];
     return {
       externalId: raw.id,
-      value: mapApplePlaylist(raw),
-      tracks: tracks.map((track) => this.toTrack(track)),
       isPartial: raw.relationships?.tracks?.next !== undefined,
+      tracks: tracks.map((track) => this.toTrack(track)),
+      value: mapApplePlaylist(raw),
     };
   }
 
   async getArtistTopTracks(externalId: string): Promise<ProviderTrack[]> {
-    const res = await this.api<AppleDataResponse<AppleSong>>(
+    const response = await this.api<AppleDataResponse<AppleSong>>(
       `${this.catalog}/artists/${encodeURIComponent(externalId)}/view/top-songs`,
     );
-    return res.data.map((track) => this.toTrack(track));
+    return response.data.map((track) => this.toTrack(track));
   }
 
   async getArtistAlbums(externalId: string): Promise<ArtistAlbumsResult> {
-    const res = await this.api<AppleDataResponse<AppleAlbum>>(
+    const response = await this.api<AppleDataResponse<AppleAlbum>>(
       `${this.catalog}/artists/${encodeURIComponent(externalId)}/albums`,
-      { include: "tracks,artists", limit: String(this.cfg.albumLimit) },
+      [
+        ["include", "tracks,artists"],
+        ["limit", String(this.cfg.albumLimit)],
+      ],
     );
-    const isPartial = res.next !== undefined;
-    const albums = res.data
+    const isPartial = response.next !== undefined;
+    const albums = response.data
       .slice(0, this.cfg.maxAlbumsPerArtist)
       .map((album) => this.toAlbum(album));
     return { albums, isPartial };
@@ -182,45 +184,50 @@ export class AppleProvider implements MusicProvider {
     query: string,
     type: "artist" | "track",
   ): Promise<ProviderSearchResult[]> {
-    const res = await this.api<AppleSearchResponse>(`${this.catalog}/search`, {
-      term: query,
-      types: type === "artist" ? "artists" : "songs",
-      limit: String(this.cfg.searchLimit),
-    });
+    const response = await this.api<AppleSearchResponse>(
+      `${this.catalog}/search`,
+      [
+        ["term", query],
+        ["types", type === "artist" ? "artists" : "songs"],
+        ["limit", String(this.cfg.searchLimit)],
+      ],
+    );
     if (type === "artist") {
-      return (res.results?.artists?.data ?? []).map(
+      return (response.results?.artists?.data ?? []).map(
         (artist): ProviderSearchResult => ({
-          type: "artist",
           data: { externalId: artist.id, value: mapAppleArtist(artist) },
+          type: "artist",
         }),
       );
     }
-    return (res.results?.songs?.data ?? []).map(
+    return (response.results?.songs?.data ?? []).map(
       (song): ProviderSearchResult => ({
-        type: "track",
         data: this.toTrack(song),
+        type: "track",
       }),
     );
   }
 
   async searchByIsrc(isrc: string): Promise<ProviderTrack[]> {
-    const res = await this.api<AppleDataResponse<AppleSong>>(
+    const response = await this.api<AppleDataResponse<AppleSong>>(
       `${this.catalog}/songs`,
-      { "filter[isrc]": isrc },
+      [["filter[isrc]", isrc]],
     );
-    return res.data.map((track) => this.toTrack(track));
+    return response.data.map((track) => this.toTrack(track));
   }
 
   async getSeveralTracks(externalIds: string[]): Promise<ProviderTrack[]> {
-    const chunks: string[][] = [];
-    for (let i = 0; i < externalIds.length; i += this.cfg.batchSize) {
-      chunks.push(externalIds.slice(i, i + this.cfg.batchSize));
-    }
-    const pages = await mapWithConcurrency(chunks, this.cfg.concurrency, (chunk) =>
-      this.api<AppleDataResponse<AppleSong>>(`${this.catalog}/songs`, {
-        ids: chunk.join(","),
-      }),
+    const chunks = chunked(externalIds, this.cfg.batchSize);
+    const pages = await mapWithConcurrency(
+      chunks,
+      this.cfg.concurrency,
+      (chunk) =>
+        this.api<AppleDataResponse<AppleSong>>(`${this.catalog}/songs`, [
+          ["ids", chunk.join(",")],
+        ]),
     );
-    return pages.flatMap((page) => page.data.map((track) => this.toTrack(track)));
+    return pages.flatMap((page) =>
+      page.data.map((track) => this.toTrack(track)),
+    );
   }
 }

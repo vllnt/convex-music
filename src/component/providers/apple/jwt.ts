@@ -1,25 +1,28 @@
 /** Inputs for an Apple Music developer token. */
-export interface AppleTokenInput {
+export type AppleTokenInput = {
   /** Apple Developer Team ID — the `iss` claim. */
   issuer: string;
   /** MusicKit private-key id — the JWS `kid` header. */
   keyId: string;
-  /** PEM-encoded PKCS8 EC P-256 private key. */
-  privateKeyPem: string;
   /** Issued-at, in seconds since the epoch. */
   nowSec: number;
-  /** Lifetime in seconds (default 6 months — Apple's maximum). */
+  /** PEM-encoded PKCS8 EC P-256 private key. */
+  privateKeyPem: string;
+  /** Lifetime in seconds (default 6 months, the longest Apple accepts). */
   ttlSec?: number;
-}
+};
 
-/** Apple's maximum developer-token lifetime: ~6 months in seconds. */
+/** The longest developer-token lifetime Apple accepts: ~6 months in seconds. */
 export const APPLE_TOKEN_MAX_TTL_SEC = 15_777_000;
 
 /** Base64url-encode bytes (no padding), per JWS. */
 function base64Url(bytes: Uint8Array): string {
   let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  for (const byte of bytes) binary += String.fromCodePoint(byte);
+  return btoa(binary)
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
 }
 
 /** Base64url-encode a JSON value, per JWS. */
@@ -32,7 +35,7 @@ function pemToDer(pem: string): ArrayBuffer {
   const body = pem
     .replace(/-----BEGIN [^-]+-----/, "")
     .replace(/-----END [^-]+-----/, "")
-    .replace(/\s+/g, "");
+    .replaceAll(/\s+/g, "");
   if (body.length === 0) {
     throw new Error("Apple private key PEM is empty");
   }
@@ -44,10 +47,10 @@ function pemToDer(pem: string): ArrayBuffer {
     // an actionable message, never echoing the key material.
     throw new Error("Apple private key PEM is malformed");
   }
-  const buffer = new ArrayBuffer(binary.length);
-  const bytes = new Uint8Array(buffer);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return buffer;
+  return Uint8Array.from(binary, (char) =>
+    // eslint-disable-next-line unicorn/prefer-code-point -- atob returns one UTF-16 unit per byte; charCodeAt is exact and, unlike codePointAt, never undefined
+    char.charCodeAt(0),
+  ).buffer;
 }
 
 /**
@@ -62,18 +65,19 @@ export async function signAppleDeveloperToken(
   input: AppleTokenInput,
   subtle: SubtleCrypto = crypto.subtle,
 ): Promise<string> {
-  // Clamp to Apple's 6-month maximum: a longer-lived signed token is rejected by
+  // Clamp to Apple's 6-month limit: a longer-lived signed token is rejected by
   // Apple anyway, and a long-lived credential widens the blast radius if leaked.
   const ttl = Math.min(
     input.ttlSec ?? APPLE_TOKEN_MAX_TTL_SEC,
     APPLE_TOKEN_MAX_TTL_SEC,
   );
   const header = { alg: "ES256", kid: input.keyId, typ: "JWT" };
-  const payload = {
-    iss: input.issuer,
-    iat: input.nowSec,
-    exp: input.nowSec + ttl,
-  };
+  // Ordered pairs: the claim order is part of the signed token bytes.
+  const payload = Object.fromEntries([
+    ["iss", input.issuer],
+    ["iat", input.nowSec],
+    ["exp", input.nowSec + ttl],
+  ]);
   const signingInput = `${base64UrlJson(header)}.${base64UrlJson(payload)}`;
   const key = await subtle.importKey(
     "pkcs8",
@@ -83,7 +87,7 @@ export async function signAppleDeveloperToken(
     ["sign"],
   );
   const signature = await subtle.sign(
-    { name: "ECDSA", hash: "SHA-256" },
+    { hash: "SHA-256", name: "ECDSA" },
     key,
     new TextEncoder().encode(signingInput),
   );

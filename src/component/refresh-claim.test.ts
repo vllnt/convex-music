@@ -1,6 +1,9 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
+
+import { definedProps } from "../shared.js";
+
 import { internal } from "./_generated/api.js";
 import schema from "./schema.js";
 
@@ -10,17 +13,21 @@ test("a stale row with no provider at all fails with its own message", async () 
   const t = convexTest(schema, modules);
   const id = await t.run((ctx) =>
     ctx.db.insert("artists", {
+      genres: [],
       name: "Orphan",
       nameKey: "orphan",
-      genres: [],
-      providers: [],
-      updatedAt: 0,
-      syncStatus: "stale",
       nextSyncAt: 0,
+      providers: [],
+      syncStatus: "stale",
+      updatedAt: 0,
     }),
   );
 
-  expect(await t.mutation(internal.sync.mutations.claimNextStale, { kind: "artist" })).toBeNull();
+  expect(
+    await t.mutation(internal.sync.mutations.claimNextStale, {
+      kind: "artist",
+    }),
+  ).toBeNull();
   const row = await t.run((ctx) => ctx.db.get("artists", id));
   expect(row?.syncStatus).toBe("failed");
   expect(row?.lastSyncError).toBe(
@@ -32,99 +39,179 @@ test("recordRefreshFailure backs off temporary failures and fails rows the provi
   const t = convexTest(schema, modules);
   const now = Date.now();
   const HOUR = 60 * 60 * 1000;
-  const row = { genres: [], providers: [], updatedAt: 0, nextSyncAt: 0, syncStatus: "running" as const };
+  const row = {
+    genres: [],
+    nextSyncAt: 0,
+    providers: [],
+    syncStatus: "running" as const,
+    updatedAt: 0,
+  };
   const ids = await t.run(async (ctx) => {
     const request = (errorSummary: string) =>
       ctx.db.insert("importRequests", {
-        entityType: "artist",
-        requestType: "refresh",
-        targetMode: "providerId",
-        providerScope: "spotify",
-        priority: "normal",
-        status: "failed",
         dedupeKey: errorSummary,
-        retryCount: 0,
+        entityType: "artist",
         errorSummary,
+        priority: "normal",
+        providerScope: "spotify",
         requestedAt: 0,
+        requestType: "refresh",
+        retryCount: 0,
+        status: "failed",
+        targetMode: "providerId",
         updatedAt: 0,
       });
     const artist = (name: string, syncRetryCount?: number) =>
-      ctx.db.insert("artists", { ...row, name, nameKey: name, syncRetryCount });
+      ctx.db.insert("artists", {
+        ...row,
+        name,
+        nameKey: name,
+        ...definedProps({ syncRetryCount }),
+      });
     return {
-      gone: await request("ProviderHttpError: spotify API error 404: not found"),
       appleGone: await request('Error: apple: artist "x" not found'),
-      deezerGone: await request('Error: deezer: artist "x" not found'),
       busy: await request("ProviderHttpError: spotify API error 503: busy"),
-      first: await artist("first"),
-      second: await artist("second", 1),
-      later: await artist("later", 5),
+      deezerGone: await request('Error: deezer: artist "x" not found'),
       deleted: await artist("deleted"),
+      first: await artist("first"),
+      gone: await request(
+        "ProviderHttpError: spotify API error 404: not found",
+      ),
+      idle: await ctx.db.insert("artists", {
+        ...row,
+        name: "idle",
+        nameKey: "idle",
+        syncStatus: "synced",
+      }),
+      later: await artist("later", 5),
       mixed: await artist("mixed"),
-      idle: await ctx.db.insert("artists", { ...row, name: "idle", nameKey: "idle", syncStatus: "synced" }),
-      track: await ctx.db.insert("tracks", { ...row, title: "T", isrc: "GBDUW0000001", artistIds: [] }),
+      second: await artist("second", 1),
+      track: await ctx.db.insert("tracks", {
+        ...row,
+        artistIds: [],
+        isrc: "GBDUW0000001",
+        title: "T",
+      }),
     };
   });
   const record = (kind: "artist" | "track", id: string, requestIds: string[]) =>
-    t.mutation(internal.sync.mutations.recordRefreshFailure, { kind, id, requestIds });
+    t.mutation(internal.sync.mutations.recordRefreshFailure, {
+      id,
+      kind,
+      requestIds,
+    });
 
   await record("artist", ids.first, [ids.busy]);
   await record("artist", ids.second, ["missing"]);
   await record("artist", ids.later, [ids.busy]);
-  await record("artist", ids.deleted, [ids.gone, ids.appleGone, ids.deezerGone]);
+  await record("artist", ids.deleted, [
+    ids.gone,
+    ids.appleGone,
+    ids.deezerGone,
+  ]);
   await record("artist", ids.mixed, [ids.gone, ids.busy]);
   await record("artist", ids.idle, [ids.busy]);
   // An id from the other table changes nothing.
   await record("artist", ids.track, [ids.busy]);
   await record("track", ids.first, [ids.busy]);
-  const get = (id: string) => t.run((ctx) => ctx.db.get("artists", ctx.db.normalizeId("artists", id) ?? ids.idle));
+  const get = (id: string) =>
+    t.run((ctx) =>
+      ctx.db.get("artists", ctx.db.normalizeId("artists", id) ?? ids.idle),
+    );
 
   const first = await get(ids.first);
   expect(first).toMatchObject({
-    syncStatus: "stale",
+    lastSyncError:
+      "refresh failed: ProviderHttpError: spotify API error 503: busy",
     syncRetryCount: 1,
-    lastSyncError: "refresh failed: ProviderHttpError: spotify API error 503: busy",
+    syncStatus: "stale",
   });
   expect(first?.nextSyncAt).toBeGreaterThanOrEqual(now + HOUR);
   expect(first?.nextSyncAt).toBeLessThan(now + 2 * HOUR);
   const second = await get(ids.second);
-  expect(second).toMatchObject({ syncStatus: "stale", syncRetryCount: 2, lastSyncError: "refresh failed: import request not found" });
+  expect(second).toMatchObject({
+    lastSyncError: "refresh failed: import request not found",
+    syncRetryCount: 2,
+    syncStatus: "stale",
+  });
   expect(second?.nextSyncAt).toBeGreaterThanOrEqual(now + 6 * HOUR);
   expect(second?.nextSyncAt).toBeLessThan(now + 7 * HOUR);
-  expect((await get(ids.later))?.nextSyncAt).toBeGreaterThanOrEqual(now + 24 * HOUR);
-  expect(await get(ids.deleted)).toMatchObject({ syncStatus: "failed", nextSyncAt: 0 });
+  const later2 = await get(ids.later);
+  expect(later2?.nextSyncAt).toBeGreaterThanOrEqual(now + 24 * HOUR);
+  expect(await get(ids.deleted)).toMatchObject({
+    nextSyncAt: 0,
+    syncStatus: "failed",
+  });
   // One temporary failure is enough to retry later.
-  expect(await get(ids.mixed)).toMatchObject({ syncStatus: "stale", syncRetryCount: 1 });
-  expect((await get(ids.idle))?.syncStatus).toBe("synced");
-  expect((await t.run((ctx) => ctx.db.get("tracks", ids.track)))?.syncStatus).toBe("running");
+  expect(await get(ids.mixed)).toMatchObject({
+    syncRetryCount: 1,
+    syncStatus: "stale",
+  });
+  const idle2 = await get(ids.idle);
+  expect(idle2?.syncStatus).toBe("synced");
+  const result = await t.run((ctx) => ctx.db.get("tracks", ids.track));
+  expect(result?.syncStatus).toBe("running");
 
   await record("track", ids.track, [ids.gone]);
-  expect((await t.run((ctx) => ctx.db.get("tracks", ids.track)))?.syncStatus).toBe("failed");
+  const result2 = await t.run((ctx) => ctx.db.get("tracks", ids.track));
+  expect(result2?.syncStatus).toBe("failed");
   // A row that is no longer running is left alone.
   await record("track", ids.track, [ids.busy]);
-  expect((await t.run((ctx) => ctx.db.get("tracks", ids.track)))?.syncStatus).toBe("failed");
+  const result3 = await t.run((ctx) => ctx.db.get("tracks", ids.track));
+  expect(result3?.syncStatus).toBe("failed");
 });
 
 test("claimNextStale takes only stale rows that are due", async () => {
   const t = convexTest(schema, modules);
   const now = Date.now();
-  const row = { genres: [], providers: [], updatedAt: 0, syncStatus: "stale" as const };
+  const row = {
+    genres: [],
+    providers: [],
+    syncStatus: "stale" as const,
+    updatedAt: 0,
+  };
   const track = await t.run((ctx) =>
-    ctx.db.insert("tracks", { ...row, nextSyncAt: now + 60_000, title: "T", isrc: "GBDUW0000001", artistIds: [] }),
+    ctx.db.insert("tracks", {
+      ...row,
+      artistIds: [],
+      isrc: "GBDUW0000001",
+      nextSyncAt: now + 60_000,
+      title: "T",
+    }),
   );
-  expect(await t.mutation(internal.sync.mutations.claimNextStale, { kind: "track" })).toBeNull();
+  expect(
+    await t.mutation(internal.sync.mutations.claimNextStale, { kind: "track" }),
+  ).toBeNull();
   // Not due, so not even marked unrefreshable.
-  expect((await t.run((ctx) => ctx.db.get("tracks", track)))?.syncStatus).toBe("stale");
+  const result = await t.run((ctx) => ctx.db.get("tracks", track));
+  expect(result?.syncStatus).toBe("stale");
 });
 
 test("endRefreshClaim sets a still-running row synced and leaves other rows alone", async () => {
   const t = convexTest(schema, modules);
-  const base = { isrc: "USAAA0000001", artistIds: [], genres: [], providers: [], updatedAt: 0, nextSyncAt: 0 };
+  const base = {
+    artistIds: [],
+    genres: [],
+    isrc: "USAAA0000001",
+    nextSyncAt: 0,
+    providers: [],
+    updatedAt: 0,
+  };
   const ids = await t.run(async (ctx) => ({
-    running: await ctx.db.insert("tracks", { ...base, title: "Run", syncStatus: "running", syncRetryCount: 2 }),
-    synced: await ctx.db.insert("tracks", { ...base, title: "Done", syncStatus: "synced" }),
+    running: await ctx.db.insert("tracks", {
+      ...base,
+      syncRetryCount: 2,
+      syncStatus: "running",
+      title: "Run",
+    }),
+    synced: await ctx.db.insert("tracks", {
+      ...base,
+      syncStatus: "synced",
+      title: "Done",
+    }),
   }));
   const end = (kind: "artist" | "track", id: string) =>
-    t.mutation(internal.sync.mutations.endRefreshClaim, { kind, id });
+    t.mutation(internal.sync.mutations.endRefreshClaim, { id, kind });
 
   await end("track", ids.running);
   await end("track", ids.synced);
@@ -136,5 +223,6 @@ test("endRefreshClaim sets a still-running row synced and leaves other rows alon
   expect(running).toMatchObject({ syncStatus: "synced" });
   expect(running?.syncRetryCount).toBeUndefined();
   expect(running?.nextSyncAt).toBeGreaterThan(Date.now());
-  expect((await t.run((ctx) => ctx.db.get("tracks", ids.synced)))?.nextSyncAt).toBe(0);
+  const result = await t.run((ctx) => ctx.db.get("tracks", ids.synced));
+  expect(result?.nextSyncAt).toBe(0);
 });

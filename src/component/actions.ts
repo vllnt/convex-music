@@ -7,30 +7,38 @@
  */
 
 import { v } from "convex/values";
+
+import type { NormalizedArtist, NormalizedTrack } from "../client/types.js";
+
 import { api, internal } from "./_generated/api.js";
 import type { Doc } from "./_generated/dataModel.js";
 import { action } from "./_generated/server.js";
-import type { NormalizedArtist, NormalizedTrack } from "../client/types.js";
 import { upsertCreditedArtists } from "./catalog/promote.js";
 import { adapterFor } from "./providers/actions.js";
-import { artistDoc, artistValue, provider, trackDoc, trackValue } from "./validators.js";
+import {
+  artistDocument as artistDocument,
+  artistValue,
+  provider,
+  trackDocument as trackDocument,
+  trackValue,
+} from "./validators.js";
 
 /** A normalized search hit (provider id + value), discriminated by kind. */
 type SearchHit =
-  | { type: "artist"; externalId: string; value: NormalizedArtist }
-  | { type: "track"; externalId: string; value: NormalizedTrack };
+  | { externalId: string; type: "artist"; value: NormalizedArtist }
+  | { externalId: string; type: "track"; value: NormalizedTrack };
 
 const searchType = v.union(v.literal("artist"), v.literal("track"));
 
 const searchResult = v.union(
   v.object({
-    type: v.literal("artist"),
     externalId: v.string(),
+    type: v.literal("artist"),
     value: artistValue,
   }),
   v.object({
-    type: v.literal("track"),
     externalId: v.string(),
+    type: v.literal("track"),
     value: trackValue,
   }),
 );
@@ -40,8 +48,7 @@ const searchResult = v.union(
  * unified artist row (cache-through unless `force`).
  */
 export const fetchArtist = action({
-  args: { provider, externalId: v.string(), force: v.optional(v.boolean()) },
-  returns: v.union(v.null(), artistDoc),
+  args: { externalId: v.string(), force: v.optional(v.boolean()), provider },
   handler: async (ctx, args): Promise<Doc<"artists"> | null> => {
     if (args.force !== true) {
       const existing = await ctx.runQuery(
@@ -52,12 +59,14 @@ export const fetchArtist = action({
     }
     const adapter = await adapterFor(ctx, args.provider);
     const result = await adapter.getArtist(args.externalId);
-    const artistId = await ctx.runMutation(
-      api.catalog.mutations.upsertArtist,
-      { provider: args.provider, externalId: result.externalId, value: result.value },
-    );
+    const artistId = await ctx.runMutation(api.catalog.mutations.upsertArtist, {
+      externalId: result.externalId,
+      provider: args.provider,
+      value: result.value,
+    });
     return await ctx.runQuery(api.catalog.queries.getArtist, { id: artistId });
   },
+  returns: v.union(v.null(), artistDocument),
 });
 
 /**
@@ -66,8 +75,7 @@ export const fetchArtist = action({
  * unless `force`).
  */
 export const fetchTrack = action({
-  args: { provider, externalId: v.string(), force: v.optional(v.boolean()) },
-  returns: v.union(v.null(), trackDoc),
+  args: { externalId: v.string(), force: v.optional(v.boolean()), provider },
   handler: async (ctx, args): Promise<Doc<"tracks"> | null> => {
     if (args.force !== true) {
       const existing = await ctx.runQuery(
@@ -84,13 +92,14 @@ export const fetchTrack = action({
       result.value.artists,
     );
     const trackId = await ctx.runMutation(api.catalog.mutations.upsertTrack, {
-      provider: args.provider,
-      externalId: result.externalId,
-      value: result.value,
       artistIds,
+      externalId: result.externalId,
+      provider: args.provider,
+      value: result.value,
     });
     return await ctx.runQuery(api.catalog.queries.getTrack, { id: trackId });
   },
+  returns: v.union(v.null(), trackDocument),
 });
 
 /**
@@ -99,24 +108,24 @@ export const fetchTrack = action({
  */
 export const search = action({
   args: { provider, query: v.string(), type: searchType },
-  returns: v.array(searchResult),
   handler: async (ctx, args): Promise<SearchHit[]> => {
     const adapter = await adapterFor(ctx, args.provider);
     const results = await adapter.search(args.query, args.type);
     return results.map((hit) =>
       hit.type === "artist"
         ? {
-            type: hit.type,
             externalId: hit.data.externalId,
+            type: hit.type,
             value: hit.data.value,
           }
         : {
-            type: hit.type,
             externalId: hit.data.externalId,
+            type: hit.type,
             value: hit.data.value,
           },
     );
   },
+  returns: v.array(searchResult),
 });
 
 /**
@@ -128,7 +137,6 @@ export const search = action({
  */
 export const resolveByIsrc = action({
   args: { isrc: v.string(), provider },
-  returns: v.union(v.null(), trackDoc),
   handler: async (ctx, args): Promise<Doc<"tracks"> | null> => {
     const existing = await ctx.runQuery(api.catalog.queries.getTrackByIsrc, {
       isrc: args.isrc,
@@ -144,13 +152,14 @@ export const resolveByIsrc = action({
       first.value.artists,
     );
     await ctx.runMutation(api.catalog.mutations.upsertTrack, {
-      provider: args.provider,
-      externalId: first.externalId,
-      value: first.value,
       artistIds,
+      externalId: first.externalId,
+      provider: args.provider,
+      value: first.value,
     });
     return await ctx.runQuery(api.catalog.queries.getTrackByIsrc, {
       isrc: args.isrc,
     });
   },
+  returns: v.union(v.null(), trackDocument),
 });

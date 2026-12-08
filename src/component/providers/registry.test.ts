@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createProvider } from "./registry.js";
+
 import type { Provider } from "../../shared.js";
+
+import { createProvider } from "./registry.js";
 
 const getToken = () => Promise.resolve("tok");
 

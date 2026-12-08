@@ -5,24 +5,24 @@
  * (`{ id }`) or a time (`{ time }`); only consumed fields are modeled.
  */
 
-export interface WikidataSnakValue {
+export type WikidataSnakValue = {
   id?: string;
   time?: string;
-}
+};
 
-export interface WikidataClaim {
+export type WikidataClaim = {
   mainsnak?: { datavalue?: { value?: WikidataSnakValue } };
-}
+};
 
-export interface WikidataEntity {
-  labels?: { en?: { value: string } };
+export type WikidataEntity = {
   claims?: Record<string, WikidataClaim[]>;
-}
+  labels?: { en?: { value: string } };
+};
 
-export interface WikidataEntitiesResponse {
+export type WikidataEntitiesResponse = {
   entities?: Record<string, WikidataEntity>;
-}
+};
 
-export interface WikidataSearchResponse {
-  search?: Array<{ id: string; label?: string }>;
-}
+export type WikidataSearchResponse = {
+  search?: { id: string; label?: string }[];
+};

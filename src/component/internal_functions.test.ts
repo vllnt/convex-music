@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+
 import * as catalogMutations from "./catalog/mutations.js";
 import * as catalogQueries from "./catalog/queries.js";
 import * as importActions from "./imports/actions.js";
@@ -6,10 +7,10 @@ import * as sourceMutations from "./sources/mutations.js";
 import * as syncMutations from "./sync/mutations.js";
 
 /** Runtime visibility markers Convex sets on every registered function. */
-interface Registered {
-  isPublic?: boolean;
+type Registered = {
   isInternal?: boolean;
-}
+  isPublic?: boolean;
+};
 
 /**
  * Worker primitives only the component itself calls (the import traversals, the
@@ -20,10 +21,10 @@ const workerFunctions: Record<string, Registered> = {
   "catalog.mutations.linkCreditedArtist": catalogMutations.linkCreditedArtist,
   "catalog.queries.getArtistByProvider": catalogQueries.getArtistByProvider,
   "catalog.queries.getTrackByProvider": catalogQueries.getTrackByProvider,
-  "imports.actions.runArtistImport": importActions.runArtistImport,
-  "imports.actions.runTrackImport": importActions.runTrackImport,
-  "imports.actions.runPlaylistImport": importActions.runPlaylistImport,
   "imports.actions.runAlbumImport": importActions.runAlbumImport,
+  "imports.actions.runArtistImport": importActions.runArtistImport,
+  "imports.actions.runPlaylistImport": importActions.runPlaylistImport,
+  "imports.actions.runTrackImport": importActions.runTrackImport,
   "sources.mutations.touchSource": sourceMutations.touchSource,
   "sync.mutations.claimNextStale": syncMutations.claimNextStale,
   "sync.mutations.recordRefreshFailure": syncMutations.recordRefreshFailure,

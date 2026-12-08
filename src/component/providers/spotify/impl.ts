@@ -7,13 +7,15 @@
  */
 
 import {
+  chunked,
   DEFAULT_RETRY_CONFIG,
-  type FetchDeps,
-  type RetryConfig,
   defaultFetchDeps,
-  ProviderHttpError,
+  type FetchDeps,
   fetchJson,
   mapWithConcurrency,
+  ProviderHttpError,
+  type QueryPairs,
+  type RetryConfig,
 } from "../fetch.js";
 import type {
   ArtistAlbumsResult,
@@ -24,6 +26,7 @@ import type {
   ProviderSearchResult,
   ProviderTrack,
 } from "../types.js";
+
 import { SPOTIFY_API_BASE } from "./client.js";
 import { mapAlbum, mapArtist, mapPlaylist, mapTrack } from "./mappers.js";
 import type {
@@ -37,38 +40,38 @@ import type {
   SpotifyTrack,
 } from "./types.js";
 
-export interface SpotifyConfig {
-  /** Market for catalog availability + previews. */
-  market: string;
-  /** Retry/timeout policy for each call. */
-  retry: RetryConfig;
-  /** Max results per free-text search. */
-  searchLimit: number;
-  /** Max results per ISRC search. */
-  isrcSearchLimit: number;
-  /** Ids per batch `GET /tracks` request. */
-  batchSize: number;
-  /** Cap on albums fetched per artist. */
-  maxAlbumsPerArtist: number;
-  /** Page size for album/playlist/artist-album listings. */
-  pageLimit: number;
+export type SpotifyConfig = {
   /** Concurrent album fetches per artist. */
   albumConcurrency: number;
   /** `include_groups` filter for artist albums. */
   albumGroups: string;
-}
+  /** Ids per batch `GET /tracks` request. */
+  batchSize: number;
+  /** Max results per ISRC search. */
+  isrcSearchLimit: number;
+  /** Market for catalog availability + previews. */
+  market: string;
+  /** Cap on albums fetched per artist. */
+  maxAlbumsPerArtist: number;
+  /** Page size for album/playlist/artist-album listings. */
+  pageLimit: number;
+  /** Retry/timeout policy for each call. */
+  retry: RetryConfig;
+  /** Max results per free-text search. */
+  searchLimit: number;
+};
 
 /** Default Spotify limits. */
 export const DEFAULT_SPOTIFY_CONFIG: SpotifyConfig = {
-  market: "US",
-  retry: DEFAULT_RETRY_CONFIG,
-  searchLimit: 10,
-  isrcSearchLimit: 5,
-  batchSize: 50,
-  maxAlbumsPerArtist: 30,
-  pageLimit: 50,
   albumConcurrency: 5,
   albumGroups: "album,single",
+  batchSize: 50,
+  isrcSearchLimit: 5,
+  market: "US",
+  maxAlbumsPerArtist: 30,
+  pageLimit: 50,
+  retry: DEFAULT_RETRY_CONFIG,
+  searchLimit: 10,
 };
 
 export class SpotifyProvider implements MusicProvider {
@@ -80,22 +83,18 @@ export class SpotifyProvider implements MusicProvider {
     private readonly deps: FetchDeps = defaultFetchDeps,
   ) {}
 
-  private async api<T>(
-    path: string,
-    params: Record<string, string> = {},
-  ): Promise<T> {
+  private async api<T>(path: string, parameters: QueryPairs = []): Promise<T> {
     const token = await this.getToken();
     const url = new URL(SPOTIFY_API_BASE + path);
-    for (const [key, value] of Object.entries(params)) {
+    for (const [key, value] of parameters) {
       url.searchParams.set(key, value);
     }
-    return fetchJson<T>(
-      "spotify",
-      url.toString(),
-      { headers: { Authorization: `Bearer ${token}` } },
-      this.cfg.retry,
-      this.deps,
-    );
+    return fetchJson<T>("spotify", url.toString(), {
+      deps: this.deps,
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- HTTP header name
+      init: { headers: { Authorization: `Bearer ${token}` } },
+      retry: this.cfg.retry,
+    });
   }
 
   private toTrack(raw: SpotifyTrack): ProviderTrack {
@@ -112,7 +111,7 @@ export class SpotifyProvider implements MusicProvider {
   async getTrack(externalId: string): Promise<ProviderTrack> {
     const raw = await this.api<SpotifyTrack>(
       `/tracks/${encodeURIComponent(externalId)}`,
-      { market: this.cfg.market },
+      [["market", this.cfg.market]],
     );
     return this.toTrack(raw);
   }
@@ -120,23 +119,26 @@ export class SpotifyProvider implements MusicProvider {
   async getAlbum(externalId: string): Promise<ProviderAlbum> {
     const raw = await this.api<SpotifyAlbumDetail>(
       `/albums/${encodeURIComponent(externalId)}`,
-      { market: this.cfg.market, limit: String(this.cfg.pageLimit) },
+      [
+        ["market", this.cfg.market],
+        ["limit", String(this.cfg.pageLimit)],
+      ],
     );
     const items = raw.tracks?.items ?? [];
     return {
       externalId: raw.id,
-      value: mapAlbum(raw),
-      tracks: items.map((track) => this.toTrack(track)),
       isPartial:
         raw.tracks?.next != null ||
         (raw.tracks?.total !== undefined && raw.tracks.total > items.length),
+      tracks: items.map((track) => this.toTrack(track)),
+      value: mapAlbum(raw),
     };
   }
 
   async getPlaylist(externalId: string): Promise<ProviderPlaylist> {
     const raw = await this.api<SpotifyPlaylistResponse>(
       `/playlists/${encodeURIComponent(externalId)}`,
-      { market: this.cfg.market },
+      [["market", this.cfg.market]],
     );
     // Development Mode apps get `items` / `item` (February 2026); Extended Quota
     // Mode apps may still get the deprecated `tracks` / `track`.
@@ -148,21 +150,21 @@ export class SpotifyProvider implements MusicProvider {
     }
     return {
       externalId: raw.id,
-      value: mapPlaylist(raw),
-      tracks,
       // No item list at all means Spotify sent metadata only (a playlist the
       // user does not own, for a Development Mode app): the membership is unknown.
       isPartial:
         page === undefined ||
         page.next != null ||
         (page.total !== undefined && page.total > page.items.length),
+      tracks,
+      value: mapPlaylist(raw),
     };
   }
 
   async getArtistTopTracks(externalId: string): Promise<ProviderTrack[]> {
     const raw = await this.api<SpotifyTopTracksResponse>(
       `/artists/${encodeURIComponent(externalId)}/top-tracks`,
-      { market: this.cfg.market },
+      [["market", this.cfg.market]],
     );
     return raw.tracks.map((track) => this.toTrack(track));
   }
@@ -170,11 +172,11 @@ export class SpotifyProvider implements MusicProvider {
   async getArtistAlbums(externalId: string): Promise<ArtistAlbumsResult> {
     const raw = await this.api<SpotifyPagedAlbums>(
       `/artists/${encodeURIComponent(externalId)}/albums`,
-      {
-        market: this.cfg.market,
-        limit: String(this.cfg.pageLimit),
-        include_groups: this.cfg.albumGroups,
-      },
+      [
+        ["market", this.cfg.market],
+        ["limit", String(this.cfg.pageLimit)],
+        ["include_groups", this.cfg.albumGroups],
+      ],
     );
     const isPartial = raw.total > this.cfg.maxAlbumsPerArtist;
     const slice = raw.items.slice(0, this.cfg.maxAlbumsPerArtist);
@@ -190,35 +192,31 @@ export class SpotifyProvider implements MusicProvider {
     query: string,
     type: "artist" | "track",
   ): Promise<ProviderSearchResult[]> {
-    const raw = await this.api<SpotifySearchResponse>("/search", {
-      q: query,
-      type,
-      limit: String(this.cfg.searchLimit),
-      market: this.cfg.market,
-    });
+    const raw = await this.api<SpotifySearchResponse>("/search", [
+      ["q", query],
+      ["type", type],
+      ["limit", String(this.cfg.searchLimit)],
+      ["market", this.cfg.market],
+    ]);
     if (type === "artist") {
-      return (raw.artists?.items ?? []).map(
-        (artist): ProviderSearchResult => ({
-          type: "artist",
-          data: { externalId: artist.id, value: mapArtist(artist) },
-        }),
-      );
+      return (raw.artists?.items ?? []).map((artist): ProviderSearchResult => ({
+        data: { externalId: artist.id, value: mapArtist(artist) },
+        type: "artist",
+      }));
     }
-    return (raw.tracks?.items ?? []).map(
-      (track): ProviderSearchResult => ({
-        type: "track",
-        data: this.toTrack(track),
-      }),
-    );
+    return (raw.tracks?.items ?? []).map((track): ProviderSearchResult => ({
+      data: this.toTrack(track),
+      type: "track",
+    }));
   }
 
   async searchByIsrc(isrc: string): Promise<ProviderTrack[]> {
-    const raw = await this.api<SpotifySearchResponse>("/search", {
-      q: `isrc:${isrc}`,
-      type: "track",
-      limit: String(this.cfg.isrcSearchLimit),
-      market: this.cfg.market,
-    });
+    const raw = await this.api<SpotifySearchResponse>("/search", [
+      ["q", `isrc:${isrc}`],
+      ["type", "track"],
+      ["limit", String(this.cfg.isrcSearchLimit)],
+      ["market", this.cfg.market],
+    ]);
     return (raw.tracks?.items ?? []).map((track) => this.toTrack(track));
   }
 
@@ -233,8 +231,8 @@ export class SpotifyProvider implements MusicProvider {
   async getSeveralTracks(externalIds: string[]): Promise<ProviderTrack[]> {
     try {
       return await this.getSeveralTracksBatch(externalIds);
-    } catch (err) {
-      if (!isHttpStatus(err, 403)) throw err;
+    } catch (error) {
+      if (!isHttpStatus(error, 403)) throw error;
     }
     const found = await mapWithConcurrency(
       externalIds,
@@ -242,25 +240,24 @@ export class SpotifyProvider implements MusicProvider {
       async (id) => {
         try {
           return await this.getTrack(id);
-        } catch (err) {
-          if (isHttpStatus(err, 404)) return null;
-          throw err;
+        } catch (error) {
+          if (isHttpStatus(error, 404)) return null;
+          throw error;
         }
       },
     );
     return found.filter((track) => track !== null);
   }
 
-  private async getSeveralTracksBatch(externalIds: string[]): Promise<ProviderTrack[]> {
-    const chunks: string[][] = [];
-    for (let i = 0; i < externalIds.length; i += this.cfg.batchSize) {
-      chunks.push(externalIds.slice(i, i + this.cfg.batchSize));
-    }
+  private async getSeveralTracksBatch(
+    externalIds: string[],
+  ): Promise<ProviderTrack[]> {
+    const chunks = chunked(externalIds, this.cfg.batchSize);
     const page = (chunk: string[]) =>
-      this.api<SpotifySeveralTracksResponse>("/tracks", {
-        ids: chunk.join(","),
-        market: this.cfg.market,
-      });
+      this.api<SpotifySeveralTracksResponse>("/tracks", [
+        ["ids", chunk.join(",")],
+        ["market", this.cfg.market],
+      ]);
     const [first, ...rest] = chunks;
     if (first === undefined) return [];
     // A 403 on the first chunk ends the batch before the other chunks are sent.
@@ -278,6 +275,6 @@ export class SpotifyProvider implements MusicProvider {
   }
 }
 
-function isHttpStatus(err: unknown, status: number): boolean {
-  return err instanceof ProviderHttpError && err.status === status;
+function isHttpStatus(error: unknown, status: number): boolean {
+  return error instanceof ProviderHttpError && error.status === status;
 }

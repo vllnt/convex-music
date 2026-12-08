@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
+
 import type { FetchDeps } from "../fetch.js";
+
 import { MusicBrainzProvider } from "./impl.js";
 
-interface Route {
-  match: RegExp;
+type Route = {
   body: unknown;
-}
+  match: RegExp;
+};
 
 function makeProvider(routes: Route[]): MusicBrainzProvider {
   const deps: FetchDeps = {
@@ -13,13 +15,13 @@ function makeProvider(routes: Route[]): MusicBrainzProvider {
       const route = routes.find((r) => r.match.test(url));
       return Promise.resolve(
         new Response(JSON.stringify(route?.body ?? {}), {
-          status: route === undefined ? 404 : 200,
           headers: { "content-type": "application/json" },
+          status: route === undefined ? 404 : 200,
         }),
       );
     },
-    sleep: () => Promise.resolve(),
     random: () => 0,
+    sleep: () => Promise.resolve(),
   };
   return new MusicBrainzProvider(undefined, deps);
 }
@@ -28,14 +30,14 @@ describe("MusicBrainzProvider", () => {
   it("getArtist maps facts", async () => {
     const p = makeProvider([
       {
-        match: /\/artist\/mb1\?/,
         body: {
-          id: "mb1",
-          name: "Daft Punk",
           country: "FR",
-          type: "Group",
+          id: "mb1",
           "life-span": { begin: "1993" },
+          name: "Daft Punk",
+          type: "Group",
         },
+        match: /\/artist\/mb1\?/,
       },
     ]);
     const artist = await p.getArtist("mb1");
@@ -48,17 +50,17 @@ describe("MusicBrainzProvider", () => {
   it("search(artist) maps hits + tolerates an empty body", async () => {
     const hit = makeProvider([
       {
+        body: { artists: [{ country: "FR", id: "mb1", name: "Daft Punk" }] },
         match: /\/artist\?.*query=daft/,
-        body: { artists: [{ id: "mb1", name: "Daft Punk", country: "FR" }] },
       },
     ]);
     const results = await hit.search("daft", "artist");
     expect(results[0]).toMatchObject({
-      type: "artist",
       data: { externalId: "mb1" },
+      type: "artist",
     });
 
-    const empty = makeProvider([{ match: /\/artist\?/, body: {} }]);
+    const empty = makeProvider([{ body: {}, match: /\/artist\?/ }]);
     expect(await empty.search("none", "artist")).toEqual([]);
   });
 

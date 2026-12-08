@@ -8,13 +8,14 @@
  */
 
 import type { Provider } from "../../shared.js";
-import type { FetchDeps } from "./fetch.js";
+
 import { AppleProvider } from "./apple/impl.js";
 import { DeezerProvider } from "./deezer/impl.js";
+import type { FetchDeps } from "./fetch.js";
 import { MusicBrainzProvider } from "./musicbrainz/impl.js";
 import { SpotifyProvider } from "./spotify/impl.js";
-import { WikidataProvider } from "./wikidata/impl.js";
 import type { MusicProvider } from "./types.js";
+import { WikidataProvider } from "./wikidata/impl.js";
 
 /** Builds a provider adapter from a token resolver (+ optional fetch deps). */
 export type ProviderFactory = (
@@ -24,11 +25,11 @@ export type ProviderFactory = (
 
 /** The registered adapters — one per `Provider` (exhaustive by type). */
 const REGISTRY: Record<Provider, ProviderFactory> = {
-  spotify: (getToken, deps) => new SpotifyProvider(getToken, undefined, deps),
   apple: (getToken, deps) => new AppleProvider(getToken, undefined, deps),
+  deezer: (_getToken, deps) => new DeezerProvider(undefined, deps),
   // No-auth: ignore the token (User-Agent / public REST).
   musicbrainz: (_getToken, deps) => new MusicBrainzProvider(undefined, deps),
-  deezer: (_getToken, deps) => new DeezerProvider(undefined, deps),
+  spotify: (getToken, deps) => new SpotifyProvider(getToken, undefined, deps),
   wikidata: (_getToken, deps) => new WikidataProvider(undefined, deps),
 };
 
@@ -38,10 +39,10 @@ const REGISTRY: Record<Provider, ProviderFactory> = {
  * compile error.
  */
 export const NEEDS_CREDENTIALS: Record<Provider, boolean> = {
-  spotify: true,
   apple: true,
-  musicbrainz: false,
   deezer: false,
+  musicbrainz: false,
+  spotify: true,
   wikidata: false,
 };
 

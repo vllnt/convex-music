@@ -1,13 +1,17 @@
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
+
 import { internal } from "./_generated/api.js";
-import schema from "./schema.js";
 import { UPSERT_TRACKS_BATCH } from "./catalog/mutations.js";
+import schema from "./schema.js";
 
 const modules = import.meta.glob("./**/*.ts");
 
 function track(index: number, isrc = `US${String(index).padStart(10, "0")}`) {
-  return { externalId: `t${String(index)}`, value: { title: `Track ${String(index)}`, artists: [], genres: [], isrc } };
+  return {
+    externalId: `t${String(index)}`,
+    value: { artists: [], genres: [], isrc, title: `Track ${String(index)}` },
+  };
 }
 
 test("upsertTracks writes a batch in one call and reports per-track errors", async () => {
@@ -33,7 +37,9 @@ test("upsertTracks rejects a batch over the cap", async () => {
   await expect(
     t.mutation(internal.catalog.mutations.upsertTracks, {
       provider: "spotify",
-      tracks: Array.from({ length: UPSERT_TRACKS_BATCH + 1 }, (_, i) => track(i)),
+      tracks: Array.from({ length: UPSERT_TRACKS_BATCH + 1 }, (_, index) =>
+        track(index),
+      ),
     }),
   ).rejects.toThrow(/at most 50 tracks/);
 });
@@ -42,17 +48,17 @@ test("markStarted moves a queued request to running in one call", async () => {
   const t = convexTest(schema, modules);
   const requestId = await t.run((ctx) =>
     ctx.db.insert("importRequests", {
+      dedupeKey: "mark-started-test",
       entityType: "artist",
-      requestType: "import",
-      targetMode: "providerId",
-      providerScope: "spotify",
+      priority: "normal",
       provider: "spotify",
       providerId: "a1",
-      priority: "normal",
-      status: "queued",
-      dedupeKey: "mark-started-test",
-      retryCount: 0,
+      providerScope: "spotify",
       requestedAt: 1,
+      requestType: "import",
+      retryCount: 0,
+      status: "queued",
+      targetMode: "providerId",
       updatedAt: 1,
     }),
   );

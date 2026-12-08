@@ -4,61 +4,67 @@
  * seconds. Only consumed fields are modeled.
  */
 
-export interface DeezerArtistRef {
+export type DeezerArtistRef = {
   id: number;
   name: string;
-}
+};
 
-export interface DeezerArtist {
+export type DeezerArtist = {
   id: number;
+  link?: string;
   name: string;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Deezer API field name
   picture_xl?: string;
-  link?: string;
-}
+};
 
-export interface DeezerAlbumRef {
-  id: number;
-  title: string;
+export type DeezerAlbumRef = {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Deezer API field name
   cover_xl?: string;
-}
-
-export interface DeezerTrack {
   id: number;
   title: string;
-  isrc?: string;
-  preview?: string;
-  link?: string;
-  duration?: number;
-  artist?: DeezerArtistRef;
+};
+
+export type DeezerTrack = {
   album?: DeezerAlbumRef;
-}
-
-export interface DeezerAlbum {
-  id: number;
-  title: string;
-  cover_xl?: string;
-  release_date?: string;
-  link?: string;
-  nb_tracks?: number;
   artist?: DeezerArtistRef;
-  tracks?: { data: DeezerTrack[]; next?: string };
-}
-
-export interface DeezerPlaylist {
+  duration?: number;
   id: number;
-  title: string;
-  description?: string;
-  picture_xl?: string;
+  isrc?: string;
   link?: string;
-  creator?: { name?: string };
-  tracks?: { data: DeezerTrack[]; next?: string };
-}
+  preview?: string;
+  title: string;
+};
 
-export interface DeezerList<T> {
+export type DeezerAlbum = {
+  artist?: DeezerArtistRef;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Deezer API field name
+  cover_xl?: string;
+  id: number;
+  link?: string;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Deezer API field name
+  nb_tracks?: number;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Deezer API field name
+  release_date?: string;
+  title: string;
+  tracks?: { data: DeezerTrack[]; next?: string };
+};
+
+export type DeezerPlaylist = {
+  creator?: { name?: string };
+  description?: string;
+  id: number;
+  link?: string;
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- Deezer API field name
+  picture_xl?: string;
+  title: string;
+  tracks?: { data: DeezerTrack[]; next?: string };
+};
+
+export type DeezerList<T> = {
   data: T[];
-}
+};
 
 /** The error body Deezer sends with HTTP 200 (for example code 800, "no data", for an unknown id). */
-export interface DeezerError {
-  error: { type?: string; message?: string; code?: number };
-}
+export type DeezerError = {
+  error: { code?: number; message?: string; type?: string };
+};

@@ -1,16 +1,19 @@
 import { v } from "convex/values";
+
+import { definedProps } from "../../shared.js";
 import type { Doc } from "../_generated/dataModel.js";
 import { internalQuery, query } from "../_generated/server.js";
+import { assertLimit } from "../guards.js";
 import {
-  albumDoc,
-  artistDoc,
-  playlistDoc,
+  albumDocument as albumDocument,
+  artistDocument as artistDocument,
+  playlistDocument as playlistDocument,
   provider,
-  trackDoc,
+  trackDocument as trackDocument,
 } from "../validators.js";
+
 import { orderByDailyRotation, utcDateBucket } from "./browse_order.js";
 import { projectField } from "./field_source_policy.js";
-import { assertLimit } from "../guards.js";
 
 /** Single-source field policy: pick one provider's value (`from`) or the first
  * available in preference order (`prefer`). Applies to any per-provider field
@@ -28,35 +31,34 @@ const DEFAULT_SEARCH_LIMIT = 20;
 /** Fetch one unified artist by id. */
 export const getArtist = query({
   args: { id: v.id("artists") },
-  returns: v.union(v.null(), artistDoc),
   handler: async (ctx, args) => await ctx.db.get("artists", args.id),
+  returns: v.union(v.null(), artistDocument),
 });
 
 /** Fetch one unified track by id. */
 export const getTrack = query({
   args: { id: v.id("tracks") },
-  returns: v.union(v.null(), trackDoc),
   handler: async (ctx, args) => await ctx.db.get("tracks", args.id),
+  returns: v.union(v.null(), trackDocument),
 });
 
 /** Fetch one playlist by id. */
 export const getPlaylist = query({
   args: { id: v.id("playlists") },
-  returns: v.union(v.null(), playlistDoc),
   handler: async (ctx, args) => await ctx.db.get("playlists", args.id),
+  returns: v.union(v.null(), playlistDocument),
 });
 
 /** Fetch one album by id. */
 export const getAlbum = query({
   args: { id: v.id("albums") },
-  returns: v.union(v.null(), albumDoc),
   handler: async (ctx, args) => await ctx.db.get("albums", args.id),
+  returns: v.union(v.null(), albumDocument),
 });
 
 /** Resolve an album by its source-provider identity. */
 export const getAlbumByProvider = query({
   args: { provider, providerId: v.string() },
-  returns: v.union(v.null(), albumDoc),
   handler: async (ctx, args) =>
     await ctx.db
       .query("albums")
@@ -64,23 +66,23 @@ export const getAlbumByProvider = query({
         q.eq("provider", args.provider).eq("providerId", args.providerId),
       )
       .unique(),
+  returns: v.union(v.null(), albumDocument),
 });
 
 /** Resolve a track by ISRC (the canonical track identity). */
 export const getTrackByIsrc = query({
   args: { isrc: v.string() },
-  returns: v.union(v.null(), trackDoc),
   handler: async (ctx, args) =>
     await ctx.db
       .query("tracks")
       .withIndex("by_isrc", (q) => q.eq("isrc", args.isrc))
       .unique(),
+  returns: v.union(v.null(), trackDocument),
 });
 
 /** Resolve the unified artist a provider id maps to (via the reverse index). */
 export const getArtistByProvider = internalQuery({
   args: { provider, providerId: v.string() },
-  returns: v.union(v.null(), artistDoc),
   handler: async (ctx, args) => {
     const link = await ctx.db
       .query("artistProviders")
@@ -90,12 +92,12 @@ export const getArtistByProvider = internalQuery({
       .first();
     return link === null ? null : await ctx.db.get("artists", link.artistId);
   },
+  returns: v.union(v.null(), artistDocument),
 });
 
 /** Resolve the unified track a provider id maps to (via the reverse index). */
 export const getTrackByProvider = internalQuery({
   args: { provider, providerId: v.string() },
-  returns: v.union(v.null(), trackDoc),
   handler: async (ctx, args) => {
     const link = await ctx.db
       .query("trackProviders")
@@ -105,6 +107,7 @@ export const getTrackByProvider = internalQuery({
       .first();
     return link === null ? null : await ctx.db.get("tracks", link.trackId);
   },
+  returns: v.union(v.null(), trackDocument),
 });
 
 /**
@@ -114,8 +117,11 @@ export const getTrackByProvider = internalQuery({
  * provider reverse index; `null` if the provider id is unknown.
  */
 export const getArtistImage = query({
-  args: { provider, providerId: v.string(), policy: v.optional(fieldSourcePolicy) },
-  returns: v.union(v.null(), v.string()),
+  args: {
+    policy: v.optional(fieldSourcePolicy),
+    provider,
+    providerId: v.string(),
+  },
   handler: async (ctx, args) => {
     const link = await ctx.db
       .query("artistProviders")
@@ -123,21 +129,25 @@ export const getArtistImage = query({
         q.eq("provider", args.provider).eq("providerId", args.providerId),
       )
       .first();
-    const artist = link === null ? null : await ctx.db.get("artists", link.artistId);
+    const artist =
+      link === null ? null : await ctx.db.get("artists", link.artistId);
     return artist === null
       ? null
       : (projectField(
-          artist.providers,
-          args.policy,
+          { entries: artist.providers, ...definedProps({ spec: args.policy }) },
           (entry) => entry.imageUrl,
           artist.imageUrl,
         ) ?? null);
   },
+  returns: v.union(v.null(), v.string()),
 });
 
 export const getTrackPreview = query({
-  args: { provider, providerId: v.string(), policy: v.optional(fieldSourcePolicy) },
-  returns: v.union(v.null(), v.string()),
+  args: {
+    policy: v.optional(fieldSourcePolicy),
+    provider,
+    providerId: v.string(),
+  },
   handler: async (ctx, args) => {
     const link = await ctx.db
       .query("trackProviders")
@@ -145,22 +155,21 @@ export const getTrackPreview = query({
         q.eq("provider", args.provider).eq("providerId", args.providerId),
       )
       .first();
-    const track = link === null ? null : await ctx.db.get("tracks", link.trackId);
+    const track =
+      link === null ? null : await ctx.db.get("tracks", link.trackId);
     return track === null
       ? null
       : (projectField(
-          track.providers,
-          args.policy,
+          { entries: track.providers, ...definedProps({ spec: args.policy }) },
           (entry) => entry.previewUrl,
-          undefined,
         ) ?? null);
   },
+  returns: v.union(v.null(), v.string()),
 });
 
 /** Full-text search artists by name. */
 export const searchArtists = query({
-  args: { query: v.string(), limit: v.optional(v.number()) },
-  returns: v.array(artistDoc),
+  args: { limit: v.optional(v.number()), query: v.string() },
   handler: async (ctx, args) => {
     assertLimit(args.limit);
     return await ctx.db
@@ -168,12 +177,12 @@ export const searchArtists = query({
       .withSearchIndex("search_name", (q) => q.search("name", args.query))
       .take(args.limit ?? DEFAULT_SEARCH_LIMIT);
   },
+  returns: v.array(artistDocument),
 });
 
 /** Full-text search tracks by title. */
 export const searchTracks = query({
-  args: { query: v.string(), limit: v.optional(v.number()) },
-  returns: v.array(trackDoc),
+  args: { limit: v.optional(v.number()), query: v.string() },
   handler: async (ctx, args) => {
     assertLimit(args.limit);
     return await ctx.db
@@ -181,6 +190,7 @@ export const searchTracks = query({
       .withSearchIndex("search_title", (q) => q.search("title", args.query))
       .take(args.limit ?? DEFAULT_SEARCH_LIMIT);
   },
+  returns: v.array(trackDocument),
 });
 
 /**
@@ -195,27 +205,24 @@ export const searchTracks = query({
  */
 export const selectEligible = query({
   args: {
+    excludeIds: v.optional(v.array(v.string())),
     kind: v.union(v.literal("artist"), v.literal("track")),
     limit: v.number(),
-    excludeIds: v.optional(v.array(v.string())),
     salt: v.optional(v.string()),
     scanLimit: v.optional(v.number()),
   },
-  returns: v.array(v.union(artistDoc, trackDoc)),
-  handler: async (
-    ctx,
-    args,
-  ): Promise<Array<Doc<"artists"> | Doc<"tracks">>> => {
+  handler: async (ctx, args): Promise<(Doc<"artists"> | Doc<"tracks">)[]> => {
     assertLimit(args.limit);
     assertLimit(args.scanLimit, "scanLimit");
     const salt = args.salt ?? utcDateBucket(Date.now());
     const exclude = new Set(args.excludeIds ?? []);
     const scanLimit = args.scanLimit ?? DEFAULT_SCAN_LIMIT;
-    const candidates: Array<Doc<"artists"> | Doc<"tracks">> =
+    const candidates: (Doc<"artists"> | Doc<"tracks">)[] =
       args.kind === "artist"
         ? await ctx.db.query("artists").take(scanLimit)
         : await ctx.db.query("tracks").take(scanLimit);
     const eligible = candidates.filter((row) => !exclude.has(row._id));
     return orderByDailyRotation(eligible, salt).slice(0, args.limit);
   },
+  returns: v.array(v.union(artistDocument, trackDocument)),
 });

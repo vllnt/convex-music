@@ -7,11 +7,12 @@
 
 import {
   DEFAULT_RETRY_CONFIG,
-  type FetchDeps,
-  type RetryConfig,
   defaultFetchDeps,
+  type FetchDeps,
   fetchJson,
   mapWithConcurrency,
+  type QueryPairs,
+  type RetryConfig,
 } from "../fetch.js";
 import type {
   ArtistAlbumsResult,
@@ -22,6 +23,7 @@ import type {
   ProviderSearchResult,
   ProviderTrack,
 } from "../types.js";
+
 import {
   mapDeezerAlbum,
   mapDeezerArtist,
@@ -38,23 +40,23 @@ import type {
 } from "./types.js";
 
 /** Tunable Deezer settings. */
-export interface DeezerConfig {
+export type DeezerConfig = {
+  albumConcurrency: number;
   baseUrl: string;
+  maxAlbumsPerArtist: number;
   retry: RetryConfig;
   searchLimit: number;
   topLimit: number;
-  maxAlbumsPerArtist: number;
-  albumConcurrency: number;
-}
+};
 
 /** Default Deezer settings. */
 export const DEFAULT_DEEZER_CONFIG: DeezerConfig = {
+  albumConcurrency: 5,
   baseUrl: "https://api.deezer.com",
+  maxAlbumsPerArtist: 30,
   retry: DEFAULT_RETRY_CONFIG,
   searchLimit: 10,
   topLimit: 25,
-  maxAlbumsPerArtist: 30,
-  albumConcurrency: 5,
 };
 
 export class DeezerProvider implements MusicProvider {
@@ -65,15 +67,16 @@ export class DeezerProvider implements MusicProvider {
     private readonly deps: FetchDeps = defaultFetchDeps,
   ) {}
 
-  private async api<T>(
-    path: string,
-    params: Record<string, string> = {},
-  ): Promise<T> {
+  private async api<T>(path: string, parameters: QueryPairs = []): Promise<T> {
     const url = new URL(this.cfg.baseUrl + path);
-    for (const [key, value] of Object.entries(params)) {
+    for (const [key, value] of parameters) {
       url.searchParams.set(key, value);
     }
-    return fetchJson<T>("deezer", url.toString(), {}, this.cfg.retry, this.deps);
+    return fetchJson<T>("deezer", url.toString(), {
+      deps: this.deps,
+      init: {},
+      retry: this.cfg.retry,
+    });
   }
 
   /**
@@ -83,16 +86,18 @@ export class DeezerProvider implements MusicProvider {
    * marks the row `failed`, like a 404 from another provider).
    */
   private async entity<T>(
-    kind: "artist" | "track" | "album" | "playlist",
+    kind: "album" | "artist" | "playlist" | "track",
     externalId: string,
   ): Promise<T> {
-    const raw = await this.api<T | DeezerError>(
+    const raw = await this.api<DeezerError | T>(
       `/${kind}/${encodeURIComponent(externalId)}`,
     );
     if (isNoData(raw)) {
-      throw new DeezerNotFoundError(`deezer: ${kind} "${externalId}" not found`);
+      throw new DeezerNotFoundError(
+        `deezer: ${kind} "${externalId}" not found`,
+      );
     }
-    return raw as T;
+    return raw;
   }
 
   private toTrack(raw: DeezerTrack): ProviderTrack {
@@ -102,9 +107,9 @@ export class DeezerProvider implements MusicProvider {
   private toAlbum(raw: DeezerAlbum): ProviderAlbum {
     return {
       externalId: String(raw.id),
-      value: mapDeezerAlbum(raw),
-      tracks: (raw.tracks?.data ?? []).map((track) => this.toTrack(track)),
       isPartial: raw.tracks?.next !== undefined,
+      tracks: (raw.tracks?.data ?? []).map((track) => this.toTrack(track)),
+      value: mapDeezerAlbum(raw),
     };
   }
 
@@ -125,27 +130,28 @@ export class DeezerProvider implements MusicProvider {
     const raw = await this.entity<DeezerPlaylist>("playlist", externalId);
     return {
       externalId: String(raw.id),
-      value: mapDeezerPlaylist(raw),
-      tracks: (raw.tracks?.data ?? []).map((track) => this.toTrack(track)),
       isPartial: raw.tracks?.next !== undefined,
+      tracks: (raw.tracks?.data ?? []).map((track) => this.toTrack(track)),
+      value: mapDeezerPlaylist(raw),
     };
   }
 
   async getArtistTopTracks(externalId: string): Promise<ProviderTrack[]> {
-    const res = await this.api<DeezerList<DeezerTrack>>(
+    const response = await this.api<DeezerList<DeezerTrack>>(
       `/artist/${encodeURIComponent(externalId)}/top`,
-      { limit: String(this.cfg.topLimit) },
+      [["limit", String(this.cfg.topLimit)]],
     );
-    return res.data.map((track) => this.toTrack(track));
+    return response.data.map((track) => this.toTrack(track));
   }
 
   async getArtistAlbums(externalId: string): Promise<ArtistAlbumsResult> {
-    const res = await this.api<DeezerList<DeezerAlbum> & { next?: string }>(
-      `/artist/${encodeURIComponent(externalId)}/albums`,
-      { limit: String(this.cfg.maxAlbumsPerArtist) },
-    );
-    const isPartial = res.next !== undefined;
-    const slice = res.data.slice(0, this.cfg.maxAlbumsPerArtist);
+    const response = await this.api<
+      DeezerList<DeezerAlbum> & { next?: string }
+    >(`/artist/${encodeURIComponent(externalId)}/albums`, [
+      ["limit", String(this.cfg.maxAlbumsPerArtist)],
+    ]);
+    const isPartial = response.next !== undefined;
+    const slice = response.data.slice(0, this.cfg.maxAlbumsPerArtist);
     // A listed album Deezer no longer has is skipped (it would add no tracks);
     // any other error still fails the call.
     const albums = await mapWithConcurrency(
@@ -154,9 +160,9 @@ export class DeezerProvider implements MusicProvider {
       async (album) => {
         try {
           return await this.getAlbum(String(album.id));
-        } catch (err) {
-          if (err instanceof DeezerNotFoundError) return null;
-          throw err;
+        } catch (error) {
+          if (error instanceof DeezerNotFoundError) return null;
+          throw error;
         }
       },
     );
@@ -168,27 +174,26 @@ export class DeezerProvider implements MusicProvider {
     type: "artist" | "track",
   ): Promise<ProviderSearchResult[]> {
     if (type === "artist") {
-      const res = await this.api<DeezerList<DeezerArtist>>("/search/artist", {
-        q: query,
-        limit: String(this.cfg.searchLimit),
-      });
-      return res.data.map(
-        (artist): ProviderSearchResult => ({
-          type: "artist",
-          data: { externalId: String(artist.id), value: mapDeezerArtist(artist) },
-        }),
+      const response = await this.api<DeezerList<DeezerArtist>>(
+        "/search/artist",
+        [
+          ["q", query],
+          ["limit", String(this.cfg.searchLimit)],
+        ],
       );
+      return response.data.map((artist): ProviderSearchResult => ({
+        data: { externalId: String(artist.id), value: mapDeezerArtist(artist) },
+        type: "artist",
+      }));
     }
-    const res = await this.api<DeezerList<DeezerTrack>>("/search/track", {
-      q: query,
-      limit: String(this.cfg.searchLimit),
-    });
-    return res.data.map(
-      (track): ProviderSearchResult => ({
-        type: "track",
-        data: this.toTrack(track),
-      }),
-    );
+    const response = await this.api<DeezerList<DeezerTrack>>("/search/track", [
+      ["q", query],
+      ["limit", String(this.cfg.searchLimit)],
+    ]);
+    return response.data.map((track): ProviderSearchResult => ({
+      data: this.toTrack(track),
+      type: "track",
+    }));
   }
 
   async searchByIsrc(isrc: string): Promise<ProviderTrack[]> {
@@ -208,5 +213,5 @@ class DeezerNotFoundError extends Error {}
 const DEEZER_NO_DATA = 800;
 
 function isNoData(raw: unknown): raw is DeezerError {
-  return (raw as Partial<DeezerError> | null)?.error?.code === DEEZER_NO_DATA;
+  return (raw as null | Partial<DeezerError>)?.error?.code === DEEZER_NO_DATA;
 }

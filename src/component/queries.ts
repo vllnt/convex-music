@@ -1,7 +1,12 @@
 import { v } from "convex/values";
-import { query } from "./_generated/server.js";
+
 import type { Doc } from "./_generated/dataModel.js";
-import { cacheEntryDoc, entityKind, provider } from "./validators.js";
+import { query } from "./_generated/server.js";
+import {
+  cacheEntryDocument as cacheEntryDocument,
+  entityKind,
+  provider,
+} from "./validators.js";
 
 /** An entry is fresh while its expiry is still in the future. */
 function isFresh(entry: Doc<"cacheEntries">, now: number): boolean {
@@ -17,8 +22,7 @@ function toPublicEntry(
 
 /** Fetch one cached entry by its provider key, or null if missing/expired. */
 export const get = query({
-  args: { kind: entityKind, provider, externalId: v.string() },
-  returns: v.union(v.null(), cacheEntryDoc),
+  args: { externalId: v.string(), kind: entityKind, provider },
   handler: async (ctx, args) => {
     const entry = await ctx.db
       .query("cacheEntries")
@@ -33,28 +37,26 @@ export const get = query({
       ? toPublicEntry(entry)
       : null;
   },
+  returns: v.union(v.null(), cacheEntryDocument),
 });
 
 /** Every fresh cached track for an ISRC, across providers. */
 export const getByIsrc = query({
   args: { isrc: v.string() },
-  returns: v.array(cacheEntryDoc),
   handler: async (ctx, args) => {
     const now = Date.now();
     const entries = await ctx.db
       .query("cacheEntries")
       .withIndex("by_isrc", (q) => q.eq("kind", "track").eq("isrc", args.isrc))
       .collect();
-    return entries
-      .filter((entry) => isFresh(entry, now))
-      .map(toPublicEntry);
+    return entries.filter((entry) => isFresh(entry, now)).map(toPublicEntry);
   },
+  returns: v.array(cacheEntryDocument),
 });
 
 /** Maintained count of cached entries (fresh + expired). */
 export const stats = query({
   args: {},
-  returns: v.object({ total: v.number() }),
   handler: async (ctx) => {
     const stats = await ctx.db
       .query("cacheStats")
@@ -62,4 +64,5 @@ export const stats = query({
       .unique();
     return { total: stats?.total ?? 0 };
   },
+  returns: v.object({ total: v.number() }),
 });
